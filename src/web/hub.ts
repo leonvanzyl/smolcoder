@@ -1536,6 +1536,12 @@ export class WebHub {
       }
       case "/workspaces/remove":
         return this.removeWorkspace(this.folderArg(d.path));
+      case "/fs/mkdir": {
+        // The folder browser's "New folder": { path } or a 400 with { error }.
+        const r = side.makeDir(d.parent, d.name);
+        if ("error" in r) throw new Error(r.error);
+        return r;
+      }
       case "/term/open": {
         const r = this.openTerminal(sid);
         if (!r) throw new Error("no such session");

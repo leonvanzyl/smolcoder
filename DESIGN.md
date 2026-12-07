@@ -403,9 +403,30 @@ A card with a hairline and no fill, 13px. Steps:
 - **Container:** a modal on `--color-overlay`. The card is `--color-surface-raised`, `--radius-card`, a 1px hairline and `--shadow-popover`. Width min(560px, 92vw), placed 15vh from the top. It enters with a 200ms fade and a scale from .98.
 - **Search input:** at the top, 16px, borderless, with a hairline under it. `aria-label="Search commands"`.
 - **Results:** grouped lists with 12px group headers. Rows are 32px, `--radius-row`, 14px, with the label on the left. On the right is a muted description or a shortcut (a `kbd` with `--radius-badge`, 11px mono). The selected row is `--color-accent-soft` and carries `aria-selected`.
-- **"Add project":** a typed path with a live folder listing. Tab completes the highlighted folder, `..` goes up, and Enter adds the folder.
+- **"Add project…":** opens the folder browser (below). It is the one entry for adding or opening a folder.
 - **Footer:** a 12px muted hint row ("↑↓ navigate · Enter run · Esc close").
 - **Semantics:** role `dialog` with listbox semantics. Focus is trapped, and Esc closes the palette and restores focus.
+
+### Folder browser (Add project)
+
+The one way to add a project: the sidebar's Add project button, the welcome "Add project", Alt+N with no project yet, and Ctrl+K → "Add project…" all open it. It works like a desktop file dialog.
+
+- **Container:** a modal on `--color-overlay`. The card is `--color-surface-raised`, `--radius-card`, a 1px hairline and `--shadow-popover`; min(760px, 94vw) by min(560px, 82vh), centred. It enters with a 200ms fade and a scale from .98. The page behind is `inert`.
+- **Header:** 52px. The title "Add project" in the title style (16px/600), and a 28px close icon button.
+- **Toolbar:** 28px icon buttons and a breadcrumb, with a hairline under the row.
+  - Up ("Up one folder"), disabled at a root.
+  - The breadcrumb: one text button per folder (the drive or `/` first), 14px, 28px high, `--radius-row`, separated by a muted `›`. Earlier segments are muted, the last is `--color-text` at 500 with `aria-current="location"`. A long path scrolls so the end stays in view.
+  - Clicking the breadcrumb's empty space, the pencil button ("Go to path") or Ctrl+L turns it into a 32px mono path input (see Inputs) holding the full path. Enter goes there (`~` and relative paths work), Esc or blur puts the breadcrumb back.
+  - "New folder": a ghost button with a folder-plus glyph, at the right.
+- **Places rail:** 176px with a hairline on its right; hidden under 640px. Groups with 12px/500 muted headers: Places (Home, then the folders under home that exist: Desktop, Documents, Downloads, code, projects, src, dev, repos, source/repos…), Drives (Computer off Windows), and Suggested (up to 6 sibling projects). Items are 32px rows (`--radius-row`, 16px glyph, 14px label). The place on screen is `--color-surface-hover` at 500 with `aria-current`. A suggestion opens its parent with it selected.
+- **Folder list:** role `listbox`, one tab stop, `aria-activedescendant`. Rows are 32px, 1px apart, `--radius-row`, padding 0 8px 0 10px: a 16px muted folder glyph (folder-code for a project), the name in 14px, and a 12px muted "project" label at the right. Hover is `--color-surface-hover`; the selected row is `--color-accent-soft` with `--color-text` (its glyph `--color-accent`), and shows keyboard focus as a 2px inset ring.
+- **Pointer:** a click selects, a double-click opens (it never adds), a click on empty space clears the selection. On `pointer: coarse` a tap opens, and rows are 44px.
+- **Keys:** ↑ ↓ Home End PageUp PageDown move the selection; typing letters jumps to the next matching name; Enter opens the selected folder; Backspace or Alt+↑ goes up; Ctrl+Enter adds; Tab is trapped in the dialog.
+- **States:** centred in the list area, 12px muted: "Loading…" (after 150ms), "No subfolders". An error (a missing path, no permission) is 13px `--color-danger` with a `✗`, selectable; Add and New folder are disabled there. A listing cut short adds a 12px muted note under the list.
+- **New folder:** an editable row above the list: the folder glyph and a 26px input (`--color-surface-raised`, 1px `--color-border-strong`, `--radius-badge`) holding "New folder" (or "New folder (2)"), focused and selected. Enter creates it; Esc, or a blur with the name untouched or empty, drops it; a blur with a typed name creates it. A refusal ("A folder named “x” already exists", a name Windows does not allow) shows under the input in 12px `--color-danger` and editing goes on. The new folder is then selected, ready to add.
+- **Footer:** 56px with a hairline above. On the left the target in 12px muted mono, middle-truncated (full path in the tooltip): the selected folder, else the one on screen. On the right "Cancel" (ghost) and "Add project" (primary), which adds the folder and starts a session in it. Failures are an error toast.
+- **Start:** the last folder browsed in the dialog, else the parent of the current project, else home.
+- **Semantics:** role `dialog`, `aria-modal`, `aria-labelledby` the title. Focus is trapped; Esc closes it (while typing a path or naming a folder Esc only ends that) and focus returns to the opener. Every icon button has an `aria-label` and a tooltip.
 
 ### Picker popovers (model, mode, effort, workspace) with groups and ★ stars
 
