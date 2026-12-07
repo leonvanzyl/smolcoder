@@ -557,9 +557,10 @@ function renderBusy() {
   stick();
 }
 
-// The status-bar pickers send their command with "via", so the select it
-// opens comes back marked and is drawn as a popover on that button.
-function pick(v, name) { post("/msg", { sid: v.sid, text: "/" + name, via: name }); }
+// Settings, not messages: the server runs these at once, even mid-turn, and
+// their select comes back marked with "via" to open as a popover on its chip.
+const SETTINGS_CMD = /^\/(mode|effort|models?)(\s|$)/i;
+function pick(v, name) { post("/msg", { sid: v.sid, text: "/" + name }); }
 function renderState(v) {
   for (const t of v.tabs) if (t.kind === "browser") fillUrls(t, v.state.urls || []);
   if (v !== active) return;
@@ -808,6 +809,10 @@ function handle(m) {
       notify(v, "Done", m.label);
       break;
     case "busy": setBusy(v, m.label); break;
+    // A settings change while a turn runs: a toast, never part of the transcript.
+    case "notice":
+      if (v === active && !replaying && !replayEvent) toast(m.s, { kind: m.kind === "error" ? "error" : m.kind === "warn" ? "warn" : undefined });
+      break;
     case "confirm": {
       breakText(v);
       const box = el("div", "ask");
@@ -831,9 +836,10 @@ function handle(m) {
       break;
     }
     case "select": {
-      breakText(v);
+      // A settings popover may open mid-turn: it must not split the streaming reply.
       const anchor = m.via && v === active ? document.querySelector('#status [data-via="' + m.via + '"]') : null;
       if (anchor) { v.asks.set(m.id, openPicker(v, m, anchor)); break; }
+      breakText(v);
       const box = selectBox(v, m);
       v.asks.set(m.id, box);
       add(v, box);
@@ -2461,8 +2467,10 @@ function submit(direct) {
   const files = pending.filter((a) => a.id).map((a) => a.id);
   if (!text && !files.length) return;
   const info = sessInfo.get(v.sid);
-  // Busy (or the queue is paused): the server queues it; show the chip right away.
-  if (v.busyLabel || (info && info.live && info.status !== "idle") || (v.state.queuePaused && (v.state.queued || []).length)) {
+  // Busy (or the queue is paused): the server queues it; show the chip right
+  // away. A settings command is never queued: it applies at once.
+  const setting = !files.length && SETTINGS_CMD.test(text);
+  if (!setting && (v.busyLabel || (info && info.live && info.status !== "idle") || (v.state.queuePaused && (v.state.queued || []).length))) {
     v.localQueue.push({ local: true, text, files: pending.filter((a) => a.id).map((a) => a.name) });
   }
   remember(v, text);

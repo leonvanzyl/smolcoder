@@ -595,7 +595,6 @@ export class WebHub {
 
   /** busy|waiting -> idle: remember when and how the turn ended. */
   private turnEnded(live: Live): void {
-    if (live.channel.pickerTurn) return;
     live.meta.lastTurnEndedAt = Date.now();
     const outcome = live.session?.state().outcome;
     if (outcome === "completed" || outcome === "error" || outcome === "cancelled") live.meta.lastOutcome = outcome;
@@ -1446,7 +1445,7 @@ export class WebHub {
         const attachments = ids.map((id) => l.uploads.get(id));
         if (attachments.some((a) => !a)) throw new Error("an attachment is no longer available — add it again");
         for (const id of ids) l.uploads.delete(id);
-        l.channel.handleMessage(String(d.text ?? ""), attachments as Attachment[], typeof d.via === "string" ? d.via : undefined);
+        l.channel.handleMessage(String(d.text ?? ""), attachments as Attachment[]);
         return {};
       }
       case "/queue/remove":

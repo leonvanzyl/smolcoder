@@ -50,28 +50,74 @@ test("queue: messages sent while busy show up in the state at once, can be remov
   assert.ok(!sent.some((e) => e.t === "user" && e.s === "second"), "a removed message is never sent");
 });
 
-test("via: a status-bar pick is not echoed and its select is marked for a popover; the next turn's select is not", async () => {
+test("settings: /mode, /effort, /models run beside the loop, never queued or echoed; their pickers anchor to the chip and never change the phase", async () => {
   const { ch, sent } = makeChannel();
-  const p = ch.readInput();
-  ch.handleMessage("/mode", [], "mode");
-  assert.equal(await p, "/mode");
-  assert.ok(!sent.some((e) => e.t === "user"), "no user bubble for a status-bar click");
-  const sel = ch.select("Select mode", [{ label: "ro" }, { label: "edit" }]);
-  const ev = sent.find((e) => e.t === "select");
-  assert.equal(ev.via, "mode");
+  const ran = [];
+  ch.onSideCommand = (line) => /^\/(mode|effort|models?)(\s|$)/.test(line) && (ran.push(line), true);
+  const first = ch.readInput();
+  ch.handleMessage("work on it");
+  await first;
+  assert.equal(ch.phase, "busy");
+  // Mid-turn: run at once, not queued, no bubble.
+  ch.handleMessage("/effort");
+  ch.handleMessage("/model next");
+  assert.deepEqual(ran, ["/effort", "/model next"]);
+  assert.deepEqual(ch.queued(), []);
+  assert.ok(!sent.some((e) => e.t === "user" && e.s.startsWith("/")), "no bubble for a setting");
+  ch.handleMessage("/plan");
+  assert.deepEqual(ch.queued().map((q) => q.text), ["/plan"], "other commands still wait for the turn");
+  ch.clearQueue();
+
+  const side = ch.sideUI("effort");
+  const sel = side.select("Reasoning effort", [{ label: "default" }, { label: "high" }]);
+  const ev = sent.filter((e) => e.t === "select").pop();
+  assert.equal(ev.via, "effort", "drawn as a popover on its chip");
+  assert.equal(ch.phase, "busy", "a settings picker is not 'Needs you'");
   ch.handleAnswer(ev.id, 1);
   assert.equal(await sel, 1);
+  assert.equal(ch.phase, "busy", "answering it is not the turn going on");
+  // While the turn runs its lines are toasts: never in the transcript or its replay.
+  side.status("· effort high · applies from the next step");
+  assert.equal(sent.filter((e) => e.t === "notice").pop().s, "effort high · applies from the next step");
+  assert.ok(!ch.replay.some((e) => /applies from/.test(e.s ?? "")));
+  // Its spinner never takes over the turn's busy label.
+  ch.startSpinner("thinking");
+  side.startSpinner("loading big:70b");
+  side.stopSpinner();
+  assert.equal(ch.busyLabel, "thinking");
+  assert.match(sent.filter((e) => e.t === "notice").pop().s, /loading big:70b/);
 
-  const p2 = ch.readInput();
-  ch.handleMessage("pick something", [], "mode"); // not a slash command: via ignored
-  await p2;
-  assert.ok(sent.some((e) => e.t === "user" && e.s === "pick something"));
+  // Superseded: an open picker answers null, quietly, and so does every later one.
+  const other = ch.sideUI("mode");
+  const open = other.select("Select mode", [{ label: "ro" }]);
+  other.cancel();
+  assert.equal(await open, null);
+  assert.equal(await other.select("Select mode", [{ label: "ro" }]), null);
+  assert.ok(!sent.some((e) => e.t === "line" && /cancelled — Select mode/.test(e.s)), "no line for a closed settings picker");
+
+  // The turn's own select stays in the transcript and waits for the user.
   ch.select("Agent asks", [{ label: "a" }]);
-  assert.equal(sent.filter((e) => e.t === "select")[1].via, undefined, "agent-initiated selects stay in the transcript");
-  const p3 = ch.readInput();
-  ch.handleMessage("/mode", [], "bogus");
-  await p3;
-  assert.ok(sent.some((e) => e.t === "user" && e.s === "/mode"), "an unknown via is ignored");
+  assert.equal(sent.filter((e) => e.t === "select").pop().via, undefined);
+  assert.equal(ch.phase, "waiting");
+  ch.cancel();
+
+  // Between turns: lines go to the transcript, the spinner shows, the phase stays idle.
+  const next = ch.readInput();
+  assert.equal(ch.phase, "idle");
+  const idle = ch.sideUI("models");
+  const pick = idle.select("Select model", [{ label: "a" }, { label: "b" }]);
+  assert.equal(sent.filter((e) => e.t === "select").pop().via, "models");
+  ch.handleAnswer(sent.filter((e) => e.t === "select").pop().id, 0);
+  assert.equal(await pick, 0);
+  idle.startSpinner("loading a");
+  assert.equal(ch.busyLabel, "loading a");
+  idle.stopSpinner();
+  assert.equal(ch.busyLabel, null);
+  idle.println("● ollama · a");
+  assert.ok(ch.replay.some((e) => e.t === "line" && e.s === "● ollama · a"));
+  assert.equal(ch.phase, "idle");
+  ch.handleMessage("next message");
+  assert.equal(await next, "next message", "the loop was waiting all along");
 });
 
 test("star: a select with onStar offers a star; starring calls it, redraws the list and updates the replay", async () => {
@@ -201,6 +247,14 @@ function controlledFactory(ctl) {
       { name: "logs", desc: "Show task output", group: "Tasks", args: async () => [{ label: "t1", hint: "dev server" }] },
       { name: "help", desc: "Show help" },
     ];
+    // /models as a real session runs it: beside the loop, with its own picker.
+    ui.onSideCommand = (line) => {
+      if (line !== "/models") return false;
+      ui.sideUI("models")
+        .select("Select model", rows, { onStar: (k) => { rows[k] = { ...rows[k], starred: !rows[k].starred }; return rows.slice(); } })
+        .then((i) => (ctl.picked = i));
+      return true;
+    };
     const session = {
       chosen: { id: "fake-model", backend: "ollama" },
       workspace,
@@ -217,12 +271,7 @@ function controlledFactory(ctl) {
           if (input === "/exit") { ui.close(); session.onExit && session.onExit(); return; }
           ui.startSpinner("thinking");
           if (input === "/hold") await new Promise((r) => (ctl.release = r));
-          else if (input === "/pick") {
-            const i = await ui.select("Select model", rows, {
-              onStar: (k) => { rows[k] = { ...rows[k], starred: !rows[k].starred }; return rows.slice(); },
-            });
-            ctl.picked = i;
-          } else ui.token("echo: " + input);
+          else ui.token("echo: " + input);
           ui.stopSpinner();
           ui.turnEnd("done");
         }
@@ -347,18 +396,28 @@ test("hub: queue removal, status-bar picks, starring and command args over HTTP"
     await until(() => hub.live.get(id).channel.replay.some((e) => e.t === "token" && e.s === "echo: queued two"), 2000, "second queued message");
     assert.ok(!hub.live.get(id).channel.replay.some((e) => e.s === "echo: queued one"), "the removed message never ran");
 
-    await post(hub, "/msg", { sid: id, text: "/pick", via: "models" });
+    // A status-bar pick mid-turn: its picker opens at once, it is not queued.
     const ch = hub.live.get(id).channel;
-    const sel = await until(() => ch.replay.find((e) => e.t === "select"), 2000, "select");
+    await until(() => ch.phase === "idle", 2000, "idle");
+    ctl.release = null;
+    await post(hub, "/msg", { sid: id, text: "/hold" });
+    await until(() => ctl.release, 2000, "turn in progress");
+    await post(hub, "/msg", { sid: id, text: "/models" });
+    const sel = ch.replay.find((e) => e.t === "select");
+    assert.ok(sel, "the picker is up before the request returns");
     assert.equal(sel.via, "models");
     assert.equal(sel.star, true);
-    assert.ok(!ch.replay.some((e) => e.t === "user" && e.s === "/pick"), "no bubble for a status-bar pick");
+    assert.deepEqual(ch.queued(), [], "never queued");
+    assert.ok(!ch.replay.some((e) => e.t === "user" && e.s === "/models"), "no bubble for a status-bar pick");
     const starred = await post(hub, "/select/star", { sid: id, id: sel.id, index: 0 });
     assert.equal(starred.status, 200);
     assert.equal(starred.body.options[0].starred, true);
     await post(hub, "/select", { sid: id, id: sel.id, index: 1 });
     await until(() => ctl.picked === 1, 2000, "pick");
+    assert.equal(ch.phase, "busy", "the turn was never paused or flagged as waiting");
     assert.equal((await post(hub, "/select/star", { sid: id, id: sel.id, index: 0 })).status, 400);
+    ctl.release();
+    await until(() => ch.phase === "idle", 2000, "turn over");
 
     const args = await post(hub, "/command/args", { sid: id, name: "logs" });
     assert.deepEqual(args.body.options, [{ label: "t1", hint: "dev server" }]);
