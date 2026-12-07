@@ -1990,19 +1990,62 @@ function openAddProject(start) {
   };
 
   // ---- the breadcrumb (click its empty space, or ctrl+L, to type a path)
+  // A path too long for the bar keeps its root and as many trailing folders
+  // as fit; the middle folds into one "…" button that opens the path field.
+  // No segment is ever clipped: only the current folder's own name, when it
+  // cannot fit alone, ends in an ellipsis.
+  let crumbEls = null;
+  const crumbSep = () => { const s = el("span", "fb-sep", "›"); s.setAttribute("aria-hidden", "true"); return s; };
   const drawCrumbs = () => {
     nav.innerHTML = "";
     const parts = pathParts(cur.path, sep);
+    const segs = [], seps = [];
+    const ell = el("button", "fb-seg fb-ell", "…"); ell.type = "button";
+    ell.title = "Show full path"; ell.setAttribute("aria-label", "Show full path");
+    ell.onclick = () => startEdit();
+    const ellSep = crumbSep();
     parts.forEach((pt, i) => {
-      if (i) { const s = el("span", "fb-sep", "›"); s.setAttribute("aria-hidden", "true"); nav.appendChild(s); }
+      if (i) { seps[i] = crumbSep(); nav.appendChild(seps[i]); }
       const last = i === parts.length - 1;
       const b = el("button", "fb-seg" + (last ? " cur" : ""), pt.name); b.type = "button"; b.title = pt.path;
       if (last) b.setAttribute("aria-current", "location");
       b.onclick = () => go(pt.path);
-      nav.appendChild(b);
+      nav.appendChild(b); segs.push(b);
+      if (i === 0) { nav.appendChild(ellSep); nav.appendChild(ell); }
     });
-    nav.scrollLeft = nav.scrollWidth;
+    crumbEls = { segs, seps, ell, ellSep };
+    fitCrumbs();
     upBtn.disabled = !cur.parent;
+  };
+  const fitCrumbs = () => {
+    const c = crumbEls;
+    if (!c || nav.hidden || !nav.isConnected) return;
+    const { segs, seps, ell, ellSep } = c;
+    const n = segs.length;
+    // Natural widths, everything shown and nothing shrunk.
+    for (const x of nav.children) x.hidden = false;
+    nav.classList.add("measuring");
+    const w = (x) => x.getBoundingClientRect().width;
+    const gap = parseFloat(getComputedStyle(nav).columnGap) || 0;
+    const segW = segs.map(w), sepW = w(ellSep), ellW = w(ell);
+    const room = nav.clientWidth - 1;
+    nav.classList.remove("measuring");
+    const sum = (from) => segW.slice(from).reduce((a, b) => a + b, 0);
+    // keep: how many trailing folders show after the root (all of them: no "…").
+    let keep = n - 1;
+    if (n > 2 && sum(0) + (n - 1) * sepW + (2 * n - 2) * gap > room) {
+      keep = 1;
+      for (let k = n - 2; k > 1; k--) {
+        if (segW[0] + ellW + (k + 1) * sepW + sum(n - k) + (2 * k + 2) * gap <= room) { keep = k; break; }
+      }
+    }
+    const folded = keep < n - 1;
+    ell.hidden = ellSep.hidden = !folded;
+    for (let i = 1; i < n; i++) {
+      const show = i >= n - keep;
+      segs[i].hidden = !show;
+      seps[i].hidden = !show;
+    }
   };
 
   // ---- the folder list
@@ -2091,7 +2134,7 @@ function openAddProject(start) {
     editing = false;
     if (refocus) list.focus({ preventScroll: true });
     pathIn.hidden = true; nav.hidden = false; editBtn.classList.remove("on");
-    nav.scrollLeft = nav.scrollWidth;
+    fitCrumbs();
   };
   pathIn.onkeydown = (e) => {
     if (e.isComposing || e.keyCode === 229) return;
@@ -2247,7 +2290,7 @@ function openAddProject(start) {
       if (r.id) { pendingSelect = r.id; show(r.id); }
     });
   };
-  const onResize = () => drawTarget();
+  const onResize = () => { drawTarget(); fitCrumbs(); };
   const close = () => {
     if (folderDlg !== api) return;
     folderDlg = null; seq++;
@@ -2273,6 +2316,8 @@ function openAddProject(start) {
   drawTarget();
   list.focus();
   go(from, { fallback: !!from });
+  // The UI font may arrive after the first measure: fit the breadcrumb again.
+  if (document.fonts && document.fonts.status !== "loaded") document.fonts.ready.then(() => { if (folderDlg === api) fitCrumbs(); });
   fetch("/workspaces/suggest?k=" + k).then((r) => r.json()).catch(() => ({})).then((r) => {
     if (folderDlg !== api) return;
     suggest = (r && r.dirs) || [];

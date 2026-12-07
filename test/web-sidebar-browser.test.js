@@ -85,6 +85,12 @@ test("sidebar in a browser", { skip: chromium ? false : "Playwright not availabl
   const SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16" rx="3" fill="#1b4ed8"/><path d="M4 11 8 4l4 7z" fill="#fff"/></svg>';
   // A small file system for the Add project folder browser (home is /w).
   const tree = { "/": ["w"], "/w": ["api", "code", "deep", "fresh", "other"], "/w/api": [], "/w/code": [], "/w/deep": ["inner"], "/w/deep/inner": [], "/w/fresh": [], "/w/other": [] };
+  // A deep path for the breadcrumb, and a folder whose name alone cannot fit.
+  const DEEP = "/w/deep/inner/a-rather-long-folder-name/another-long-folder-name/yet-another-folder/the-current-folder";
+  const LONG = "/w/deep/inner/a-folder-name-so-long-that-it-cannot-fit-in-the-breadcrumb-even-with-every-other-folder-folded-away";
+  tree["/w/deep/inner"] = [LONG.split("/").pop(), "a-rather-long-folder-name"];
+  tree[LONG] = [];
+  DEEP.split("/").slice(4).reduce((dir, name) => { const next = dir + "/" + name; tree[dir] = tree[dir] && tree[dir].length ? tree[dir] : [name]; tree[next] = tree[next] || []; return next; }, "/w/deep/inner");
   const projects = new Set(["/w/api", "/w/fresh"]);
   const fsCalls = [];
   const join = (a, b) => (a === "/" ? "/" + b : a + "/" + b);
@@ -442,7 +448,7 @@ test("sidebar in a browser", { skip: chromium ? false : "Playwright not availabl
       await page.keyboard.press("Enter");
       await settle(200);
       assert.equal(lastFs(), "~/deep/inner");
-      assert.deepEqual(await dlg.locator(".fb-seg").allTextContents(), ["/", "w", "deep", "inner"]);
+      assert.deepEqual(await dlg.locator(".fb-seg:visible").allTextContents(), ["/", "w", "deep", "inner"], "a short path shows every folder, no …");
       await dlg.locator(".fb-seg", { hasText: /^w$/ }).click();
       await settle(200);
       assert.equal(lastFs(), "/w", "a breadcrumb segment goes there");
@@ -529,6 +535,72 @@ test("sidebar in a browser", { skip: chromium ? false : "Playwright not availabl
       assert.deepEqual(dialogs, [], "no alert, confirm or prompt");
     });
 
+    await t.test("add project: a long path folds its middle into …, and no folder is ever clipped", async () => {
+      await page.locator("#openfolder").click();
+      const dlg = page.locator(".fb[role=dialog]");
+      await settle(250);
+      const pathIn = dlg.locator(".fb-pathin");
+      const goTo = async (p) => { await page.keyboard.press("Control+l"); await pathIn.fill(p); await page.keyboard.press("Enter"); await settle(250); };
+      // The visible breadcrumb: each button's text, whether its text is cut, and whether it sits inside the bar.
+      const crumbs = () => dlg.locator(".fb-crumbnav").evaluate((nav) => {
+        const r = nav.getBoundingClientRect();
+        return [...nav.querySelectorAll(".fb-seg")].filter((b) => b.getClientRects().length).map((b) => {
+          const q = b.getBoundingClientRect();
+          return { text: b.textContent, label: b.getAttribute("aria-label"), cur: b.classList.contains("cur"), cut: b.scrollWidth > b.clientWidth, inside: q.left >= r.left - 0.5 && q.right <= r.right + 0.5, ellipsis: getComputedStyle(b).textOverflow };
+        });
+      });
+      const whole = (c, what) => { for (const x of c) { assert.equal(x.cut, false, what + ": “" + x.text + "” is cut"); assert.equal(x.inside, true, what + ": “" + x.text + "” runs out of the bar"); } };
+
+      await goTo(DEEP);
+      const c = await crumbs();
+      assert.equal(c[0].text, "/", "the root stays");
+      assert.equal(c[1].label, "Show full path", "the middle folds into one …");
+      assert.equal(c[1].text, "…");
+      assert.equal(c[c.length - 1].text, "the-current-folder", "the current folder always shows");
+      assert.equal(c[c.length - 1].cur, true);
+      assert.ok(c.length - 1 < DEEP.split("/").length - 1, "some folders are folded away: " + c.map((x) => x.text).join(" › "));
+      whole(c, "deep path");
+      await shot("add-project-deep");
+
+      // Recomputed on resize: a narrower window folds more, a wider one gives them back.
+      await page.setViewportSize({ width: 760, height: 860 });
+      await settle(150);
+      const narrow = await crumbs();
+      assert.ok(narrow.length <= c.length);
+      assert.equal(narrow[narrow.length - 1].text, "the-current-folder");
+      whole(narrow, "narrow window");
+      await page.setViewportSize({ width: 1280, height: 860 });
+      await settle(150);
+      assert.deepEqual((await crumbs()).map((x) => x.text), c.map((x) => x.text), "back to the wide fit");
+
+      // "…" opens the path field with the whole path, like the pencil.
+      await dlg.getByRole("button", { name: "Show full path" }).click();
+      assert.equal(await pathIn.isVisible(), true);
+      assert.equal(await pathIn.inputValue(), DEEP);
+      await page.keyboard.press("Escape");
+      assert.equal(await dlg.locator(".fb-ell").isVisible(), true, "Esc brings the folded breadcrumb back");
+
+      // A short path shows every folder and no "…".
+      await goTo("/w/deep");
+      assert.deepEqual((await crumbs()).map((x) => x.text), ["/", "w", "deep"]);
+
+      // A name too long to fit even alone ends in an ellipsis; nothing else is cut.
+      await goTo(LONG);
+      const l = await crumbs();
+      const last = l[l.length - 1];
+      assert.equal(last.cur, true);
+      assert.equal(last.text, LONG.split("/").pop());
+      assert.equal(last.cut, true, "the current folder's name is shortened");
+      assert.equal(last.ellipsis, "ellipsis", "with an ellipsis at the end");
+      assert.equal(last.inside, true);
+      assert.deepEqual(l.slice(0, -1).map((x) => x.text), ["/", "…"]);
+      whole(l.slice(0, -1), "before a long name");
+      await shot("add-project-longname");
+      await goTo("/w");
+      await page.keyboard.press("Escape");
+      assert.equal(await page.locator(".fb").count(), 0);
+    });
+
     await t.test("empty states keep the logo", async () => {
       await boot(hubSnapshot({ workspaces: [] }));
       await settle();
@@ -572,6 +644,11 @@ test("sidebar in a browser", { skip: chromium ? false : "Playwright not availabl
         await settle(200);
         await shot("add-project-newfolder-error-dark");
         await page.keyboard.press("Escape");
+        await page.keyboard.press("Control+l");
+        await page.locator(".fb-pathin").fill(DEEP);
+        await page.keyboard.press("Enter");
+        await settle(300);
+        await shot("add-project-deep-dark");
         await page.keyboard.press("Escape");
         await page.emulateMedia({ colorScheme: "light" });
         await page.setViewportSize({ width: 600, height: 760 });

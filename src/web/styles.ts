@@ -668,11 +668,13 @@ export const STYLES = String.raw`
   .fb-title { flex: 1; min-width: 0; margin: 0; font-size: var(--text-title); line-height: var(--leading-title); letter-spacing: var(--tracking-title); font-weight: var(--weight-semibold); }
   .fb-bar { flex: none; display: flex; align-items: center; gap: var(--space-1); padding: 0 var(--space-3) var(--space-3); border-bottom: var(--hairline); }
   .fb-crumbs { flex: 1; min-width: 0; display: flex; align-items: center; height: var(--size-hit); cursor: text; }
-  .fb-crumbnav { flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; gap: 2px; overflow-x: auto; scrollbar-width: none; }
-  .fb-crumbnav::-webkit-scrollbar { display: none; }
-  .fb-seg { flex: none; max-width: 240px; height: var(--size-row); padding: 0 6px; background: transparent; border: 0; border-radius: var(--radius-row); color: var(--color-text-muted); font-size: var(--text-ui); line-height: var(--size-row); cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transition: background-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out); }
+  /* Never scrolled or clipped: client.ts folds a long path's middle into "…". */
+  .fb-crumbnav { flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; gap: 2px; overflow: hidden; }
+  .fb-seg { flex: none; height: var(--size-row); padding: 0 6px; background: transparent; border: 0; border-radius: var(--radius-row); color: var(--color-text-muted); font-size: var(--text-ui); line-height: var(--size-row); cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transition: background-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out); }
   .fb-seg:hover { background: var(--color-surface-hover); color: var(--color-text); }
-  .fb-seg.cur { color: var(--color-text); font-weight: var(--weight-medium); }
+  .fb-seg.cur { flex: 0 1 auto; min-width: 0; color: var(--color-text); font-weight: var(--weight-medium); }
+  .fb-crumbnav.measuring .fb-seg.cur { flex: none; }
+  .fb-ell { padding: 0 var(--space-2); }
   .fb-seg:focus-visible { outline-offset: -2px; }
   .fb-sep { flex: none; color: var(--color-text-muted); user-select: none; }
   .fb-pathin { flex: 1; min-width: 0; height: var(--size-hit); padding: 0 10px; background: var(--color-surface-raised); color: var(--color-text); border: 1px solid var(--color-border-strong); border-radius: var(--radius-control); font-family: var(--font-mono); font-size: var(--text-code); }
