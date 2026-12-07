@@ -6,7 +6,7 @@
 
 import { Attachment, UserInput } from "../attachments";
 import { Plan } from "../plan";
-import { PromptOptions, SelectOption, SelectOpts, SessionUI, SlashCommand, summarizeArgs, ToolOutcome } from "../ui";
+import { PromptOptions, SelectOption, SelectOpts, SessionUI, SideUI, SlashCommand, summarizeArgs, ToolOutcome } from "../ui";
 
 export type Event = Record<string, any>;
 
@@ -24,14 +24,19 @@ export interface ChannelHost {
 const REPLAY_CAP = 2000;
 /** Live "writing … N chars" updates are sent at most this often. */
 const ARGS_PROGRESS_MS = 120;
-/** Status-bar pickers the page can anchor a popover to. */
+/** Status-bar chips the page can anchor a settings picker to. */
 const VIA = new Set(["mode", "models", "effort"]);
 
 /** A message waiting for the agent to finish its turn. */
 interface Queued {
   id: number;
   input: string | UserInput;
+}
+
+/** A settings command's open pickers (see SessionChannel.sideUI). */
+interface SideAsks {
   via?: string;
+  ids: Set<number>;
 }
 
 export class SessionChannel implements SessionUI {
@@ -43,6 +48,7 @@ export class SessionChannel implements SessionUI {
   onModeCycle: (() => void) | null = null;
   onCancel: (() => void) | null = null;
   onExit: (() => void) | null = null;
+  onSideCommand: ((line: string) => boolean) | null = null;
 
   private _phase: ChannelStatus = "starting";
   /** When the phase last changed (the sidebar's "Working · 1m 12s"). */
@@ -73,12 +79,13 @@ export class SessionChannel implements SessionUI {
       label: string;
       secret?: boolean;
       onStar?: SelectOpts["onStar"];
+      /** Opened by a settings command: answering it is not the turn going on. */
+      side?: SideAsks;
     }
   >();
   private askId = 0;
-  /** The status-bar picker the current input came from ("mode", "models",
-   * "effort"); a select it opens is drawn as a popover there. */
-  private via: string | null = null;
+  /** The busy label is a settings command's (loading a model between turns). */
+  private sideSpin = false;
   private toolStart = 0;
   private argsTimer: NodeJS.Timeout | null = null;
   private argsLast = 0;
@@ -111,10 +118,9 @@ export class SessionChannel implements SessionUI {
     this.onPhase?.(from, to);
   }
 
-  /** The current turn came from a status-bar picker (mode, model, effort),
-   * not from something the user wrote. */
-  get pickerTurn(): boolean {
-    return this.via !== null;
+  /** A turn (or a command from the input loop) is running or waiting on the user. */
+  private get turnBusy(): boolean {
+    return this._phase === "busy" || this._phase === "waiting";
   }
 
   // ---- lifecycle -----------------------------------------------------------
@@ -142,14 +148,15 @@ export class SessionChannel implements SessionUI {
 
   // ---- input from the page -------------------------------------------------
 
-  /** A message from the page: text, attachments, or both. `via` names the
-   * status-bar picker a slash command was sent from (no echo, popover). */
-  handleMessage(text: string, attachments: Attachment[] = [], via?: string): void {
+  /** A message from the page: text, attachments, or both. A settings command
+   * (/mode, /effort, /models) is not a message: it runs at once, even
+   * mid-turn, and is never queued or echoed. */
+  handleMessage(text: string, attachments: Attachment[] = []): void {
     text = text.trim();
     if ((!text && !attachments.length) || this.closed) return;
+    if (!attachments.length && text.startsWith("/") && this.onSideCommand?.(text)) return;
     const input: string | UserInput = attachments.length ? { text, attachments } : text;
-    const from = via && VIA.has(via) && text.startsWith("/") && !attachments.length ? via : undefined;
-    if (this.pendingInput && this.queuePaused && this.inputQueue.length && !from) {
+    if (this.pendingInput && this.queuePaused && this.inputQueue.length) {
       // Sending while the queue is paused continues it, in order: the new
       // message goes after the ones already waiting.
       this.inputQueue.push({ id: ++this.queueId, input });
@@ -157,11 +164,13 @@ export class SessionChannel implements SessionUI {
     } else if (this.pendingInput) {
       const resolve = this.pendingInput;
       this.pendingInput = null;
-      this.accept(input, from);
+      this.accept(input);
+      // The page may have drawn it as queued (a model was loading): it is not.
+      this.pushState();
       resolve(input);
     } else {
       // Busy: the message waits, and the page shows it as a removable chip.
-      this.inputQueue.push({ id: ++this.queueId, input, ...(from ? { via: from } : {}) });
+      this.inputQueue.push({ id: ++this.queueId, input });
       this.pushState();
     }
   }
@@ -191,7 +200,7 @@ export class SessionChannel implements SessionUI {
       const resolve = this.pendingInput;
       this.pendingInput = null;
       const q = this.inputQueue.shift()!;
-      this.accept(q.input, q.via);
+      this.accept(q.input);
       this.pushState();
       resolve(q.input);
       return;
@@ -256,8 +265,10 @@ export class SessionChannel implements SessionUI {
   }
 
   handleAnswer(id: number, value: any): void {
-    if (!this.pending.has(id)) return;
-    this.setStatus("busy");
+    const p = this.pending.get(id);
+    if (!p) return;
+    // A settings picker answered: the session is as busy (or idle) as it was.
+    if (!p.side) this.setStatus("busy");
     this.settle(id, value);
   }
 
@@ -284,29 +295,31 @@ export class SessionChannel implements SessionUI {
     const p = this.pending.get(id);
     if (!p) return;
     this.pending.delete(id);
+    p.side?.ids.delete(id);
     this.broadcast({ t: "answered", id });
     if (p.kind === "confirm") {
       const a = value === "always" ? "always allow" : value === "yes" ? "yes" : "no";
       this.broadcast({ t: "line", kind: "status", s: `${a} — ${p.label}` });
     } else if (value === null || value === undefined || (p.kind === "prompt" && !String(value).trim())) {
-      this.broadcast({ t: "line", kind: "status", s: `cancelled — ${p.label}` });
+      // A settings picker closed without a choice is not worth a line.
+      if (!p.side) this.broadcast({ t: "line", kind: "status", s: `cancelled — ${p.label}` });
     } else if (p.kind === "prompt") {
-      this.broadcast({ t: "line", kind: "status", s: `${p.label}: ${p.secret ? "(hidden)" : String(value).trim().slice(0, 200)}` });
+      const s = `${p.label}: ${p.secret ? "(hidden)" : String(value).trim().slice(0, 200)}`;
+      if (p.side) this.sideLine("status", s);
+      else this.broadcast({ t: "line", kind: "status", s });
     }
     p.resolve(value);
   }
 
-  private accept(input: string | UserInput, via?: string): void {
+  private accept(input: string | UserInput): void {
     const text = typeof input === "string" ? input : input.text;
     const files =
       typeof input === "string"
         ? []
         : input.attachments.map((a) => ({ id: a.id, name: a.name, kind: a.kind, size: a.size, url: uploadUrl(this.id, a.id) }));
     this.setStatus("busy");
-    this.via = via ?? null;
     this.acceptMark = this.replay.length;
-    // A status-bar click is not something the user said: no bubble for it.
-    if (!via) this.broadcast({ t: "user", s: text, ...(files.length ? { files } : {}) });
+    this.broadcast({ t: "user", s: text, ...(files.length ? { files } : {}) });
     const label = text || files.map((f) => f.name).join(", ");
     if (!this.title && !label.startsWith("/")) {
       this.title = label.replace(/\s+/g, " ").slice(0, 60);
@@ -359,13 +372,13 @@ export class SessionChannel implements SessionUI {
 
   readInput(): Promise<string | UserInput> {
     this.busyLabel = null;
+    this.sideSpin = false;
     this.setStatus("idle");
     this.pushState();
-    this.via = null;
     if (this.exitRequested || this.closed) return Promise.resolve("/exit");
     if (this.inputQueue.length && !this.queuePaused) {
       const q = this.inputQueue.shift()!;
-      this.accept(q.input, q.via);
+      this.accept(q.input);
       this.pushState();
       return Promise.resolve(q.input);
     }
@@ -373,6 +386,16 @@ export class SessionChannel implements SessionUI {
   }
 
   select(title: string, options: SelectOption[], opts: SelectOpts = {}): Promise<number | null> {
+    return this.openSelect(title, options, opts);
+  }
+
+  prompt(title: string, placeholder = "", opts: PromptOptions = {}): Promise<string | null> {
+    return this.openPrompt(title, placeholder, opts);
+  }
+
+  /** `side`: a settings command's picker. It is drawn as a popover on its
+   * status-bar chip (`via`) and never makes the session wait. */
+  private openSelect(title: string, options: SelectOption[], opts: SelectOpts, side?: SideAsks): Promise<number | null> {
     const id = ++this.askId;
     this.broadcast({
       t: "select",
@@ -380,31 +403,80 @@ export class SessionChannel implements SessionUI {
       title,
       options: cleanOptions(options),
       ...(opts.onStar ? { star: true } : {}),
-      ...(this.via ? { via: this.via } : {}),
+      ...(side?.via ? { via: side.via } : {}),
     });
-    this.setStatus("waiting");
+    if (side) side.ids.add(id);
+    else this.setStatus("waiting");
     return new Promise((resolve) =>
       this.pending.set(id, {
         kind: "select",
         label: title,
         onStar: opts.onStar,
+        side,
         resolve: (i) => resolve(typeof i === "number" && Number.isInteger(i) && i >= 0 ? i : null),
       })
     );
   }
 
-  prompt(title: string, placeholder = "", opts: PromptOptions = {}): Promise<string | null> {
+  private openPrompt(title: string, placeholder: string, opts: PromptOptions, side?: SideAsks): Promise<string | null> {
     const id = ++this.askId;
     this.broadcast({ t: "prompt", id, title, placeholder, ...(opts.secret ? { secret: true } : {}) });
-    this.setStatus("waiting");
+    if (side) side.ids.add(id);
+    else this.setStatus("waiting");
     return new Promise((resolve) =>
       this.pending.set(id, {
         kind: "prompt",
         label: title,
         secret: opts.secret,
+        side,
         resolve: (s) => resolve(typeof s === "string" && s.trim() ? s.trim().slice(0, 500) : null),
       })
     );
+  }
+
+  /** What a settings command (/mode, /effort, /models) talks to. Its pickers
+   * never set the session waiting or busy (no "Needs you" for opening one),
+   * and while a turn runs its lines and progress are toasts on the page, not
+   * transcript lines or the turn's busy label. */
+  sideUI(name: string): SideUI {
+    const asks: SideAsks = { ...(VIA.has(name) ? { via: name } : {}), ids: new Set() };
+    let dead = false;
+    return {
+      select: (title, options, opts = {}) => (dead || this.closed ? Promise.resolve(null) : this.openSelect(title, options, opts, asks)),
+      prompt: (title, placeholder = "", opts = {}) => (dead || this.closed ? Promise.resolve(null) : this.openPrompt(title, placeholder, opts, asks)),
+      println: (s = "") => this.sideLine("status", s),
+      status: (s) => this.sideLine("status", s),
+      warn: (s) => this.sideLine("warn", s),
+      error: (s) => this.sideLine("error", s),
+      startSpinner: (label) => {
+        if (this.turnBusy) return this.notice("status", `${label}…`);
+        this.startSpinner(label);
+        this.sideSpin = true;
+      },
+      stopSpinner: () => {
+        if (this.sideSpin) this.stopSpinner();
+      },
+      refresh: () => this.pushState(),
+      cancel: () => {
+        dead = true;
+        for (const id of [...asks.ids]) this.settle(id, null);
+      },
+    };
+  }
+
+  /** A settings command's line: in the transcript between turns; a toast on
+   * the page while a turn runs, so the turn's output is not interleaved. */
+  private sideLine(kind: "status" | "warn" | "error", s: string): void {
+    const text = stripAnsi(s);
+    if (!text.trim()) return;
+    if (this.turnBusy) this.notice(kind, text);
+    else this.broadcast({ t: "line", kind, s: text });
+  }
+
+  /** A toast on the page; never part of the transcript or its replay. */
+  private notice(kind: "status" | "warn" | "error", s: string): void {
+    if (this.closed) return;
+    this.host.send({ t: "notice", sid: this.id, kind, s: s.trim().replace(/^[·•]\s*/, "") });
   }
 
   confirmCommand(command: string, reason?: string): Promise<"yes" | "no" | "always"> {
@@ -505,11 +577,13 @@ export class SessionChannel implements SessionUI {
   }
 
   startSpinner(label: string): void {
+    this.sideSpin = false;
     this.busyLabel = label;
     this.broadcast({ t: "busy", label });
   }
 
   stopSpinner(): void {
+    this.sideSpin = false;
     this.busyLabel = null;
     this.broadcast({ t: "busy", label: null });
   }

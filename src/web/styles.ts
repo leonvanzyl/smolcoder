@@ -206,11 +206,11 @@ export const STYLES = String.raw`
   button:disabled { opacity: .64; cursor: not-allowed; }
 
   /* ---- inputs ---- */
-  .pathrow input, .tabbody.browser .bar input, .ask .askinput {
+  .tabbody.browser .bar input, .ask .askinput {
     height: var(--size-hit); padding: 0 10px; background: var(--color-surface-raised); color: var(--color-text);
     border: 1px solid var(--color-border-strong); border-radius: var(--radius-control); font-size: var(--text-ui);
   }
-  .pathrow input:focus, .tabbody.browser .bar input:focus, .ask .askinput:focus { border-color: var(--color-focus-ring); }
+  .tabbody.browser .bar input:focus, .ask .askinput:focus { border-color: var(--color-focus-ring); }
 
   /* ---- left sidebar (basic; sidebar-styles.ts owns the full design) ---- */
   #side { width: var(--size-sidebar); flex: none; background: var(--color-sidebar); border-right: var(--hairline); display: flex; flex-direction: column; min-height: 0; }
@@ -220,7 +220,6 @@ export const STYLES = String.raw`
   .brand { color: var(--color-accent); white-space: pre; font-family: var(--font-mono); font-size: 7px; line-height: 1.15; }
   #openfolder { margin: 0 var(--space-2) var(--space-2); justify-content: flex-start; height: var(--size-row); font-size: var(--text-compact); }
   #wslist { flex: 1; overflow-y: auto; padding: 0 var(--space-2) var(--space-3); }
-  .sidehint { color: var(--color-text-muted); font-size: var(--text-meta); padding: var(--space-2) 10px; }
   #wslist .ws { margin-top: var(--space-2); }
   .wshdr { display: flex; align-items: center; gap: var(--space-1); height: var(--size-hit); padding: 0 var(--space-1) 0 10px; border-radius: var(--radius-row); color: var(--color-text-muted); font-size: var(--text-meta); }
   .wshdr:hover { background: var(--color-surface-hover); }
@@ -267,7 +266,7 @@ export const STYLES = String.raw`
   #logwrap { flex: 1; overflow-y: auto; overflow-x: hidden; min-height: 0; overflow-anchor: none; }
   #logs, #busywrap { max-width: calc(var(--size-column) + 2 * var(--space-8)); margin: 0 auto; padding: var(--space-6) var(--space-8) 0; }
   #logs { overflow-wrap: anywhere; }
-  #wslist, #fslist, .tabbody.term .out { overflow-x: hidden; }
+  #wslist, .tabbody.term .out { overflow-x: hidden; }
   #busywrap { padding-top: var(--space-1); padding-bottom: var(--space-5); }
 
   /* ---- empty states: the welcome column and a fresh session (SMOL logo) ---- */
@@ -654,27 +653,83 @@ export const STYLES = String.raw`
   .a36, .a96 { color: var(--color-info); }
   .a37, .a97 { color: var(--color-text); }
 
-  /* ---- dialogs: folder picker, keyboard shortcuts ---- */
-  #modal { position: fixed; inset: 0; background: var(--color-overlay); display: flex; align-items: center; justify-content: center; z-index: 50; animation: fade-in var(--motion-base) var(--ease-out); }
-  #modal[hidden] { display: none; }
-  .dlg { width: min(680px, 92vw); max-height: 82vh; padding: 0; background: var(--color-surface-raised); color: var(--color-text); border: var(--hairline); border-radius: var(--radius-card); display: flex; flex-direction: column; box-shadow: var(--shadow-popover); overflow: hidden; animation: grow-in var(--motion-base) var(--ease-out); }
-  dialog.dlg:not([open]) { display: none; }
-  dialog.dlg { width: min(440px, 92vw); }
+  /* ---- dialogs: keyboard shortcuts ---- */
+  dialog.dlg { width: min(440px, 92vw); max-height: 82vh; padding: 0; background: var(--color-surface-raised); color: var(--color-text); border: var(--hairline); border-radius: var(--radius-card); flex-direction: column; box-shadow: var(--shadow-popover); overflow: hidden; animation: grow-in var(--motion-base) var(--ease-out); }
+  dialog.dlg[open] { display: flex; }
   dialog.dlg::backdrop { background: var(--color-overlay); }
-  .dlghdr { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-3) var(--space-3) var(--space-3) var(--space-5); border-bottom: var(--hairline); font-size: var(--text-title); line-height: var(--leading-title); letter-spacing: var(--tracking-title); font-weight: var(--weight-semibold); }
-  .pathrow { display: flex; gap: var(--space-2); padding: var(--space-4) var(--space-5) var(--space-2); }
-  .pathrow input { flex: 1; min-width: 0; font-family: var(--font-mono); font-size: var(--text-compact); }
-  #fsroots { padding: 0 var(--space-5) var(--space-2); display: flex; gap: var(--space-1); flex-wrap: wrap; }
-  .chip { display: inline-flex; align-items: center; height: 24px; padding: 0 10px; background: transparent; border: var(--hairline); border-radius: var(--radius-pill); color: var(--color-text-muted); font-size: var(--text-meta); cursor: pointer; }
-  .chip:hover { color: var(--color-text); border-color: var(--color-border-strong); }
-  #fslist { flex: 1; overflow-y: auto; padding: 0 var(--space-3) var(--space-2); min-height: 240px; }
-  .fsitem { display: flex; gap: var(--space-3); align-items: center; min-height: var(--size-row); padding: 0 var(--space-2); border-radius: var(--radius-row); cursor: pointer; }
-  .fsitem:hover { background: var(--color-surface-hover); }
-  .fsitem .proj { margin-inline-start: auto; padding: 0 6px; font-size: var(--text-micro); font-weight: var(--weight-medium); color: var(--color-accent); background: var(--color-accent-soft); border-radius: var(--radius-badge); }
-  .fsitem.up { color: var(--color-text-muted); }
-  .dlgfoot { display: flex; align-items: center; gap: var(--space-4); padding: var(--space-3) var(--space-5); border-top: var(--hairline); font-size: var(--text-compact); color: var(--color-text-muted); }
-  .dlgfoot label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
   input[type="checkbox"] { accent-color: var(--color-accent-fill); width: 16px; height: 16px; margin: 0; }
+
+  /* ---- add project: the folder browser ---- */
+  /* A modal card: header, a toolbar (up, breadcrumb or typed path, New
+     folder), Places beside the folder list, and a footer with the target. */
+  .fb-back { position: fixed; inset: 0; z-index: 70; display: flex; align-items: center; justify-content: center; padding: var(--space-4); background: var(--color-overlay); animation: fade-in var(--motion-base) var(--ease-out); }
+  .fb { width: min(760px, 94vw); height: min(560px, 82vh); display: flex; flex-direction: column; background: var(--color-surface-raised); color: var(--color-text); border: var(--hairline); border-radius: var(--radius-card); box-shadow: var(--shadow-popover); overflow: hidden; animation: grow-in var(--motion-base) var(--ease-out); }
+  .fb-head { flex: none; display: flex; align-items: center; gap: var(--space-2); height: 52px; padding: 0 var(--space-3) 0 var(--space-4); }
+  .fb-title { flex: 1; min-width: 0; margin: 0; font-size: var(--text-title); line-height: var(--leading-title); letter-spacing: var(--tracking-title); font-weight: var(--weight-semibold); }
+  .fb-bar { flex: none; display: flex; align-items: center; gap: var(--space-1); padding: 0 var(--space-3) var(--space-3); border-bottom: var(--hairline); }
+  .fb-crumbs { flex: 1; min-width: 0; display: flex; align-items: center; height: var(--size-hit); cursor: text; }
+  /* Never scrolled or clipped: client.ts folds a long path's middle into "…". */
+  .fb-crumbnav { flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; gap: 2px; overflow: hidden; }
+  .fb-seg { flex: none; height: var(--size-row); padding: 0 6px; background: transparent; border: 0; border-radius: var(--radius-row); color: var(--color-text-muted); font-size: var(--text-ui); line-height: var(--size-row); cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transition: background-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out); }
+  .fb-seg:hover { background: var(--color-surface-hover); color: var(--color-text); }
+  .fb-seg.cur { flex: 0 1 auto; min-width: 0; color: var(--color-text); font-weight: var(--weight-medium); }
+  .fb-crumbnav.measuring .fb-seg.cur { flex: none; }
+  .fb-ell { padding: 0 var(--space-2); }
+  .fb-seg:focus-visible { outline-offset: -2px; }
+  .fb-sep { flex: none; color: var(--color-text-muted); user-select: none; }
+  .fb-pathin { flex: 1; min-width: 0; height: var(--size-hit); padding: 0 10px; background: var(--color-surface-raised); color: var(--color-text); border: 1px solid var(--color-border-strong); border-radius: var(--radius-control); font-family: var(--font-mono); font-size: var(--text-code); }
+  .fb-pathin:focus { border-color: var(--color-focus-ring); }
+  .fb-new { flex: none; gap: 6px; margin-inline-start: var(--space-1); padding: 0 var(--space-3) 0 10px; }
+  .fb-new svg { display: block; width: 16px; height: 16px; }
+  .fb-body { flex: 1; min-height: 0; display: flex; }
+  .fb-places { flex: none; width: 176px; display: flex; flex-direction: column; gap: 1px; padding: var(--space-2); overflow-y: auto; border-inline-end: var(--hairline); }
+  .fb-group { flex: none; padding: var(--space-3) 10px var(--space-1); font-size: var(--text-meta); line-height: var(--leading-meta); font-weight: var(--weight-medium); color: var(--color-text-muted); }
+  .fb-group:first-child { padding-top: var(--space-1); }
+  .fb-place { flex: none; display: flex; align-items: center; gap: 10px; height: var(--size-hit); padding: 0 10px; background: transparent; border: 0; border-radius: var(--radius-row); color: var(--color-text); font-size: var(--text-ui); text-align: start; cursor: pointer; transition: background-color var(--motion-fast) var(--ease-out); }
+  .fb-place:hover, .fb-place.cur { background: var(--color-surface-hover); }
+  .fb-place.cur { font-weight: var(--weight-medium); }
+  .fb-place .sb-glyph, .fb-row .sb-glyph { color: var(--color-text-muted); }
+  .fb-place.cur .sb-glyph { color: var(--color-text); }
+  .fb-placename { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fb-place:focus-visible { outline-offset: -2px; }
+  .fb-main { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .fb-list { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 1px; padding: var(--space-2); overflow-y: auto; }
+  /* The list holds focus; the selected row shows it (an inset ring, as in the sidebar). */
+  .fb-list:focus-visible { outline-offset: -2px; }
+  .fb-list:focus-visible:has(.fb-row.sel) { outline: none; }
+  .fb-list:focus-visible .fb-row.sel { box-shadow: inset 0 0 0 2px var(--color-focus-ring); }
+  .fb-row { flex: none; display: flex; align-items: center; gap: 10px; height: var(--size-hit); padding: 0 var(--space-2) 0 10px; border-radius: var(--radius-row); color: var(--color-text); font-size: var(--text-ui); cursor: default; user-select: none; transition: background-color var(--motion-fast) var(--ease-out); }
+  .fb-row:hover { background: var(--color-surface-hover); }
+  .fb-row.sel { background: var(--color-accent-soft); }
+  .fb-row.sel .sb-glyph { color: var(--color-accent); }
+  .fb-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fb-meta { flex: none; font-size: var(--text-meta); color: var(--color-text-muted); }
+  .fb-row.sel .fb-meta { color: var(--color-text); }
+  .fb-state { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: var(--space-8); text-align: center; font-size: var(--text-meta); color: var(--color-text-muted); pointer-events: none; }
+  .fb-state.err { font-size: var(--text-compact); color: var(--color-danger); overflow-wrap: anywhere; pointer-events: auto; user-select: text; }
+  .fb-state.err::before { content: "✗"; margin-inline-end: 6px; }
+  .fb-note { flex: none; padding: var(--space-2) var(--space-4); border-top: var(--hairline); font-size: var(--text-meta); color: var(--color-text-muted); }
+  /* New folder: an editable row above the list, the reason under it when it fails. */
+  .fb-newrow { flex: none; padding: var(--space-2) var(--space-2) 0; }
+  .fb-newrow + .fb-list { padding-top: 1px; }
+  .fb-editrow:hover { background: transparent; }
+  .fb-newin { flex: 1; min-width: 0; height: 26px; margin-inline-start: -7px; padding: 0 6px; background: var(--color-surface-raised); color: var(--color-text); border: 1px solid var(--color-border-strong); border-radius: var(--radius-badge); font-size: var(--text-ui); }
+  .fb-newin:focus { border-color: var(--color-focus-ring); }
+  .fb-newin:focus-visible { outline-offset: 0; }
+  .fb-newerr { padding: 2px var(--space-2) var(--space-1) 36px; font-size: var(--text-meta); line-height: var(--leading-meta); color: var(--color-danger); overflow-wrap: anywhere; }
+  .fb-foot { flex: none; display: flex; align-items: center; gap: var(--space-2); height: 56px; padding: 0 var(--space-3) 0 var(--space-4); border-top: var(--hairline); }
+  .fb-target { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: var(--text-meta); color: var(--color-text-muted); }
+  @media (max-width: 640px) {
+    .fb-places { display: none; }
+  }
+  @media (max-width: 480px) {
+    .fb-newlabel { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+    .fb-new { padding: 0 var(--space-2); }
+  }
+  @media (pointer: coarse) {
+    .fb-row, .fb-place { height: auto; min-height: 44px; }
+    .fb-seg { height: 44px; }
+  }
   .shortcut-list { display: flex; flex-direction: column; gap: 2px; padding: var(--space-5); font-size: var(--text-ui); line-height: 2; }
   .shortcut-list .ghost { align-self: flex-end; margin-top: var(--space-3); }
 

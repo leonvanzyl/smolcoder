@@ -564,3 +564,108 @@ test("hub: /workspaces/suggest lists project siblings of known workspaces, newes
     hub.close();
   }
 });
+
+// ---- the Add project folder browser: Places and New folder ----------------------
+
+test("listPlaces: home first, then the usual folders that exist, in order", async () => {
+  const home = tmpdir("smol-places-");
+  for (const d of ["Downloads", "Desktop", "Code", "notes"]) fs.mkdirSync(path.join(home, d));
+  fs.mkdirSync(path.join(home, "source", "repos"), { recursive: true });
+  fs.writeFileSync(path.join(home, "projects"), "a file, not a folder");
+  const places = side.listPlaces(home, {});
+  assert.deepEqual(
+    places.map((p) => [p.name, p.kind]),
+    [["Home", "home"], ["Desktop", "desktop"], ["Downloads", "downloads"], ["Code", "dev"], ["source/repos", "dev"]],
+    "as spelled on disk, files and other folders left out"
+  );
+  assert.equal(places[0].path, home);
+  assert.equal(places[3].path, path.join(home, "Code"));
+  assert.equal(places[4].path, path.join(home, "source", "repos"));
+  // A Desktop that OneDrive backs up lives in the OneDrive folder; that one wins.
+  const od = tmpdir("smol-places-od-");
+  fs.mkdirSync(path.join(od, "Desktop"));
+  const moved = side.listPlaces(home, { OneDrive: od });
+  assert.equal(moved.find((p) => p.kind === "desktop").path, path.join(od, "Desktop"));
+  assert.equal(moved.filter((p) => p.kind === "desktop").length, 1);
+  // /fs answers carry them, home first.
+  const { hub, get } = await startHub(tmpdir("smol-places-hub-"));
+  try {
+    const r = JSON.parse((await get("/fs", "&path=" + encodeURIComponent(home))).body);
+    assert.deepEqual(r.places[0], { name: "Home", path: os.homedir(), kind: "home" });
+    assert.ok(Array.isArray(r.roots) && r.roots.length > 0);
+  } finally {
+    hub.close();
+  }
+});
+
+test("folder browser paths: breadcrumb parts and parents on Windows, POSIX and UNC paths", () => {
+  const { CLIENT_JS } = require("../dist/web/client");
+  const from = CLIENT_JS.indexOf("function parentOf(");
+  const to = CLIENT_JS.indexOf("function openAddProject(");
+  assert.ok(from > 0 && to > from);
+  const { parentOf, pathParts } = new Function(CLIENT_JS.slice(from, to) + "\nreturn { parentOf, pathParts };")();
+  assert.deepEqual(pathParts("C:\\Users\\leon\\code", "\\"), [
+    { name: "C:", path: "C:\\" }, { name: "Users", path: "C:\\Users" }, { name: "leon", path: "C:\\Users\\leon" }, { name: "code", path: "C:\\Users\\leon\\code" },
+  ]);
+  assert.deepEqual(pathParts("C:\\", "\\"), [{ name: "C:", path: "C:\\" }]);
+  assert.deepEqual(pathParts("/home/me/", "/"), [{ name: "/", path: "/" }, { name: "home", path: "/home" }, { name: "me", path: "/home/me" }]);
+  assert.deepEqual(pathParts("\\\\srv\\share\\proj", "\\"), [{ name: "\\\\srv\\share", path: "\\\\srv\\share\\" }, { name: "proj", path: "\\\\srv\\share\\proj" }]);
+  assert.equal(parentOf("C:\\Users\\leon"), "C:\\Users");
+  assert.equal(parentOf("C:\\Users"), "C:\\");
+  assert.equal(parentOf("C:\\"), null);
+  assert.equal(parentOf("/home/me/"), "/home");
+  assert.equal(parentOf("/home"), "/");
+  assert.equal(parentOf("/"), null);
+});
+
+test("makeDir: one new folder, the name checked, never over what exists, never recursive", () => {
+  const dir = tmpdir("smol-mkdir-");
+  const r = side.makeDir(dir, "  app  ");
+  assert.equal(r.path, path.join(dir, "app"), "the name is trimmed");
+  assert.ok(fs.statSync(r.path).isDirectory());
+  assert.equal(side.makeDir(dir, "app").error, "A folder named “app” already exists");
+  fs.writeFileSync(path.join(dir, "notes.txt"), "x");
+  assert.equal(side.makeDir(dir, "notes.txt").error, "A file named “notes.txt” already exists");
+  for (const bad of ["", "   ", ".", "..", "a/b", "a\\b", "../up", "tab\there", "nul\u0000", "x".repeat(256)]) {
+    assert.ok(side.makeDir(dir, bad).error, "refused: " + JSON.stringify(bad));
+  }
+  assert.equal(fs.existsSync(path.join(path.dirname(dir), "up")), false);
+  assert.match(side.makeDir(path.join(dir, "missing"), "x").error, /not a folder/);
+  assert.equal(fs.existsSync(path.join(dir, "missing")), false, "the parent is never made");
+  assert.match(side.makeDir("", "x").error, /parent/);
+  assert.match(side.makeDir(path.join(dir, "notes.txt"), "x").error, /not a folder/);
+  assert.deepEqual(fs.readdirSync(dir).sort(), ["app", "notes.txt"], "nothing else was made");
+  // Windows' own rules, checked on any OS.
+  for (const bad of ["a:b", "a<b", "a>b", "what?", "star*", "pipe|", 'q"', "dot.", "space ", "CON", "con.txt", "Lpt1", "COM9.log", "nul", "aux"]) {
+    assert.ok(side.folderNameProblem(bad, "win32"), "refused on Windows: " + bad);
+  }
+  for (const ok of ["app", "my app", "v1.2", "CONSOLE", "com10", ".config", "naïve"]) {
+    assert.equal(side.folderNameProblem(ok, "win32"), null, "allowed on Windows: " + ok);
+  }
+  assert.equal(side.folderNameProblem("a:b", "linux"), null, "only Windows forbids : in a name");
+  assert.match(side.folderNameProblem("a/b", "linux"), /\//);
+  assert.match(side.folderNameProblem("x".repeat(256), "linux"), /too long/);
+});
+
+test("hub: POST /fs/mkdir makes the folder, or answers 400 with the reason", async () => {
+  const dir = tmpdir("smol-mkdir-hub-");
+  const { hub, post } = await startHub(tmpdir("smol-mkdir-data-"));
+  try {
+    const ok = await post("/fs/mkdir", { parent: dir, name: "web" });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.path, path.join(dir, "web"));
+    assert.ok(fs.statSync(ok.path).isDirectory());
+    const again = await post("/fs/mkdir", { parent: dir, name: "web" });
+    assert.equal(again.status, 400);
+    assert.equal(again.error, "A folder named “web” already exists");
+    const bad = await post("/fs/mkdir", { parent: dir, name: "../up" });
+    assert.equal(bad.status, 400);
+    assert.ok(bad.error);
+    assert.equal(fs.existsSync(path.join(path.dirname(dir), "up")), false);
+    const noKey = await request(hub, "POST", "/fs/mkdir", { parent: dir, name: "nokey" });
+    assert.equal(noKey.status, 403, "the key is required");
+    assert.equal(fs.existsSync(path.join(dir, "nokey")), false);
+  } finally {
+    hub.close();
+  }
+});

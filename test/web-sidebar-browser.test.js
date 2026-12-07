@@ -2,7 +2,7 @@
 // (no model, no server): status labels, folders, the context menu, inline
 // rename, archive and the undo notice, delete, the archive shelf, search,
 // pins, the resize rail, the Alt shortcuts, filter, folder reorder and the
-// add-project picker. Skipped unless Playwright can be loaded: set
+// Add project folder browser. Skipped unless Playwright can be loaded: set
 // PLAYWRIGHT_PATH (and CHROME_PATH) as for test/web-browser.test.js.
 // SIDEBAR_SHOTS=<folder> also saves screenshots there (light and dark).
 const test = require("node:test");
@@ -83,9 +83,41 @@ test("sidebar in a browser", { skip: chromium ? false : "Playwright not availabl
     "/workspaces/add": { path: "/w/fresh", id: "new2" },
   };
   const SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16" rx="3" fill="#1b4ed8"/><path d="M4 11 8 4l4 7z" fill="#fff"/></svg>';
+  // A small file system for the Add project folder browser (home is /w).
+  const tree = { "/": ["w"], "/w": ["api", "code", "deep", "fresh", "other"], "/w/api": [], "/w/code": [], "/w/deep": ["inner"], "/w/deep/inner": [], "/w/fresh": [], "/w/other": [] };
+  // A deep path for the breadcrumb, and a folder whose name alone cannot fit.
+  const DEEP = "/w/deep/inner/a-rather-long-folder-name/another-long-folder-name/yet-another-folder/the-current-folder";
+  const LONG = "/w/deep/inner/a-folder-name-so-long-that-it-cannot-fit-in-the-breadcrumb-even-with-every-other-folder-folded-away";
+  tree["/w/deep/inner"] = [LONG.split("/").pop(), "a-rather-long-folder-name"];
+  tree[LONG] = [];
+  DEEP.split("/").slice(4).reduce((dir, name) => { const next = dir + "/" + name; tree[dir] = tree[dir] && tree[dir].length ? tree[dir] : [name]; tree[next] = tree[next] || []; return next; }, "/w/deep/inner");
+  const projects = new Set(["/w/api", "/w/fresh"]);
+  const fsCalls = [];
+  const join = (a, b) => (a === "/" ? "/" + b : a + "/" + b);
+  const parentOf = (d) => (d === "/" ? null : d.slice(0, d.lastIndexOf("/")) || "/");
+  const listing = (asked) => {
+    let p = asked || "/w";
+    if (p === "~") p = "/w"; else if (p.startsWith("~/")) p = "/w/" + p.slice(2);
+    const dir = p.replace(/\/+$/, "") || "/";
+    const base = { path: dir, display: dir.replace(/^\/w/, "~"), home: "/w", roots: ["/"], parent: parentOf(dir),
+      places: [{ name: "Home", path: "/w", kind: "home" }, { name: "code", path: "/w/code", kind: "dev" }] };
+    if (!tree[dir]) return Object.assign(base, { error: "not a folder: " + dir, dirs: [] });
+    return Object.assign(base, { project: projects.has(dir), dirs: tree[dir].map((n) => ({ name: n, path: join(dir, n), project: projects.has(join(dir, n)) })) });
+  };
   await page.route("http://smol.test/**", async (route) => {
     const req = route.request();
     const url = new URL(req.url());
+    if (req.method() === "POST" && url.pathname === "/fs/mkdir") {
+      const body = JSON.parse(req.postData() || "{}");
+      posts.push({ path: url.pathname, body });
+      const name = String(body.name || "").trim();
+      const fail = (error) => route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ error }) });
+      if (!tree[body.parent]) return fail("not a folder: " + body.parent);
+      if (tree[body.parent].some((n) => n.toLowerCase() === name.toLowerCase())) return fail("A folder named “" + name + "” already exists");
+      tree[body.parent] = [...tree[body.parent], name].sort((a, b) => a.localeCompare(b));
+      tree[join(body.parent, name)] = [];
+      return route.fulfill({ contentType: "application/json", body: JSON.stringify({ path: join(body.parent, name) }) });
+    }
     if (req.method() === "POST") {
       const body = JSON.parse(req.postData() || "{}");
       posts.push({ path: url.pathname, body });
@@ -102,12 +134,8 @@ test("sidebar in a browser", { skip: chromium ? false : "Playwright not availabl
     }
     if (url.pathname === "/fs") {
       const p = url.searchParams.get("path") || "";
-      const d = p === "/w/fresh/" ? { path: "/w/fresh", display: "~/fresh", parent: "/w", prefix: "", dirs: [], project: true }
-        : p === "/w/" || p === "/w"
-        ? { path: "/w", display: "~", parent: "/", prefix: "", dirs: [{ name: "fresh", path: "/w/fresh", project: true }, { name: "other", path: "/w/other", project: false }] }
-        : p.startsWith("/w/fr") ? { path: "/w", display: "~", prefix: "fr", dirs: [{ name: "fresh", path: "/w/fresh", project: true }] }
-        : { path: p.replace(/\/$/, ""), display: p, parent: "/w", prefix: "", dirs: [], project: true };
-      return route.fulfill({ contentType: "application/json", body: JSON.stringify(d) });
+      fsCalls.push(p);
+      return route.fulfill({ contentType: "application/json", body: JSON.stringify(listing(p)) });
     }
     if (url.pathname === "/workspaces/suggest") return route.fulfill({ contentType: "application/json", body: JSON.stringify({ dirs: [{ name: "api", path: "/w/api", display: "~/api" }] }) });
     if (url.pathname === "/workspaces/icon") return route.fulfill({ contentType: "image/svg+xml", body: SVG });
@@ -341,23 +369,236 @@ test("sidebar in a browser", { skip: chromium ? false : "Playwright not availabl
       await page.evaluate(() => localStorage.setItem("smol.sb.sort", "recent"));
     });
 
-    await t.test("add project: recent and suggested, typed path, Tab completes, Enter adds", async () => {
-      await page.locator("#openfolder").click();
-      const dlg = page.locator(".sb-addproj");
+    await t.test("add project: a folder browser (click selects, double-click opens, Up, keys, typed path, New folder, Add, Esc)", async () => {
+      const opener = page.locator("#openfolder");
+      await opener.click();
+      const dlg = page.locator(".fb[role=dialog]");
       assert.equal(await dlg.count(), 1);
-      await settle(200);
-      assert.match(await dlg.textContent(), /Recent[\s\S]*smolcoder[\s\S]*Suggested[\s\S]*api/);
+      assert.equal(await dlg.getAttribute("aria-modal"), "true");
+      assert.equal(await page.locator("#" + (await dlg.getAttribute("aria-labelledby"))).textContent(), "Add project");
+      await settle(250);
+      const names = () => dlg.locator(".fb-list .fb-name").allTextContents();
+      const selected = () => dlg.locator(".fb-row.sel .fb-name").textContent();
+      const lastFs = () => fsCalls[fsCalls.length - 1];
+      const row = (name) => dlg.locator(".fb-list .fb-row", { has: page.locator(".fb-name", { hasText: new RegExp("^" + name + "$") }) });
+      assert.equal(fsCalls[0], "/w", "starts next to the current project");
+      assert.deepEqual(await names(), ["api", "code", "deep", "fresh", "other"]);
+      assert.match(await row("fresh").textContent(), /project/, "projects are marked");
+      assert.equal(await row("other").locator(".fb-meta").count(), 0);
+      assert.match(await dlg.locator(".fb-places").textContent(), /Places\s*Home\s*code\s*Computer\s*\/\s*Suggested\s*api/);
+      assert.equal(await dlg.locator(".fb-place.cur").textContent(), "Home", "the place on screen is marked");
+      assert.equal(await dlg.locator(".fb-seg.cur").textContent(), "w");
+      assert.equal(await dlg.locator(".fb-target").textContent(), "~", "nothing selected: Add takes the folder on screen");
+      assert.equal(await page.locator("#side").evaluate((e) => e.inert), true, "the page behind is inert");
+
+      // A click selects (and becomes the target); a double-click opens, never adds.
+      await row("deep").click();
+      assert.equal(await selected(), "deep");
+      assert.equal(await dlg.locator(".fb-target").textContent(), "~/deep");
       await shot("add-project");
-      await page.keyboard.type("/w/fr");
+      await row("deep").dblclick();
       await settle(200);
-      assert.match(await dlg.locator(".chooser-row.sel").textContent(), /fresh\//);
-      await page.keyboard.press("Tab");
+      assert.equal(lastFs(), "/w/deep", "double-click opens the folder");
+      assert.deepEqual(await names(), ["inner"]);
+      assert.equal(await dlg.locator(".fb-seg.cur").textContent(), "deep");
+      assert.equal(await dlg.locator(".fb-row.sel").count(), 0, "a new folder on screen starts with nothing selected");
+      assert.equal(postsTo("/workspaces/add").length, 0, "double-click never adds");
+      await dlg.getByRole("button", { name: "Up one folder" }).click();
       await settle(200);
-      assert.equal(await dlg.locator(".chooser-filter").inputValue(), "/w/fresh/");
+      assert.equal(lastFs(), "/w");
+
+      // Keys: type-ahead selects, Enter opens, Backspace goes up, arrows and End move.
+      await dlg.locator(".fb-list").focus();
+      await page.keyboard.press("o");
+      assert.equal(await selected(), "other");
       await page.keyboard.press("Enter");
+      await settle(200);
+      assert.equal(lastFs(), "/w/other");
+      assert.equal(await dlg.locator(".fb-state").textContent(), "No subfolders");
+      await shot("add-project-empty");
+      await page.keyboard.press("Backspace");
+      await settle(200);
+      assert.equal(lastFs(), "/w");
+      await page.keyboard.press("ArrowDown");
+      assert.equal(await selected(), "api");
+      await page.keyboard.press("End");
+      assert.equal(await selected(), "other");
+      await page.keyboard.press("Alt+ArrowUp");
+      await settle(200);
+      assert.equal(lastFs(), "/", "Alt+↑ goes up too");
+      assert.equal(await dlg.getByRole("button", { name: "Up one folder" }).isDisabled(), true, "no Up at a root");
+      await dlg.locator(".fb-place", { hasText: "Home" }).click();
+      await settle(200);
+      assert.equal(lastFs(), "/w");
+
+      // Ctrl+L turns the breadcrumb into a path; Esc puts it back, Enter goes there.
+      await dlg.locator(".fb-list").focus();
+      await page.keyboard.press("Control+l");
+      const pathIn = dlg.locator(".fb-pathin");
+      assert.equal(await pathIn.isVisible(), true);
+      assert.equal(await pathIn.inputValue(), "/w");
+      await pathIn.fill("/nowhere");
+      await page.keyboard.press("Escape");
+      assert.equal(await pathIn.isVisible(), false, "Esc reverts the path");
+      assert.equal(await dlg.count(), 1, "and does not close the dialog");
+      const before = fsCalls.length;
+      await dlg.getByRole("button", { name: "Go to path" }).click();
+      await pathIn.fill("~/deep/inner");
+      assert.equal(fsCalls.length, before, "typing asks nothing of the hub");
+      await page.keyboard.press("Enter");
+      await settle(200);
+      assert.equal(lastFs(), "~/deep/inner");
+      assert.deepEqual(await dlg.locator(".fb-seg:visible").allTextContents(), ["/", "w", "deep", "inner"], "a short path shows every folder, no …");
+      await dlg.locator(".fb-seg", { hasText: /^w$/ }).click();
+      await settle(200);
+      assert.equal(lastFs(), "/w", "a breadcrumb segment goes there");
+      await page.keyboard.press("Control+l");
+      await pathIn.fill("/nowhere");
+      await page.keyboard.press("Enter");
+      await settle(200);
+      assert.match(await dlg.locator(".fb-state.err").textContent(), /not a folder: \/nowhere/, "a bad path shows the error in place");
+      assert.equal(await dlg.getByRole("button", { name: "Add project" }).isDisabled(), true, "nothing to add there");
+      assert.equal(await dlg.getByRole("button", { name: "New folder" }).isDisabled(), true);
+      await shot("add-project-error");
+      await dlg.getByRole("button", { name: "Up one folder" }).click();
+      await settle(200);
+      assert.equal(lastFs(), "/");
+
+      // A suggestion opens its parent with it selected.
+      await dlg.locator(".fb-places .fb-place", { hasText: "api" }).click();
+      await settle(200);
+      assert.equal(lastFs(), "/w");
+      assert.equal(await selected(), "api");
+      assert.equal(await dlg.locator(".fb-place.cur").textContent(), "Home");
+
+      // New folder: an editable row, the reason inline when it fails, the new one selected.
+      await dlg.getByRole("button", { name: "New folder" }).click();
+      const nameIn = dlg.locator(".fb-newin");
+      assert.equal(await nameIn.inputValue(), "New folder");
+      assert.equal(await dlg.locator(".fb-row.sel").count(), 0, "it is made in the folder on screen, so nothing else stays selected");
+      assert.equal(await nameIn.evaluate((e) => document.activeElement === e && e.selectionStart === 0 && e.selectionEnd === e.value.length), true, "focused with the name selected");
+      await page.keyboard.type("fresh");
+      await page.keyboard.press("Enter");
+      await settle(200);
+      assert.deepEqual(lastPost("/fs/mkdir").body, { parent: "/w", name: "fresh" });
+      assert.equal(await dlg.locator(".fb-newerr").textContent(), "A folder named “fresh” already exists");
+      assert.equal(await nameIn.isVisible(), true, "still editing after an error");
+      assert.equal(await nameIn.getAttribute("aria-invalid"), "true");
+      await shot("add-project-newfolder-error");
+      await nameIn.fill("app");
+      await page.keyboard.press("Enter");
+      await settle(250);
+      assert.deepEqual(lastPost("/fs/mkdir").body, { parent: "/w", name: "app" });
+      assert.equal(await nameIn.count(), 0);
+      assert.equal(await selected(), "app", "the new folder is selected");
+      assert.equal(await dlg.locator(".fb-target").textContent(), "~/app");
+      await dlg.getByRole("button", { name: "New folder" }).click();
+      await page.keyboard.press("Escape");
+      assert.equal(await dlg.locator(".fb-newin").count(), 0, "Esc drops the name");
+      assert.equal(await dlg.count(), 1, "without closing the dialog");
+      await dlg.getByRole("button", { name: "New folder" }).click();
+      await dlg.locator(".fb-list").click({ position: { x: 300, y: 300 } });
+      assert.equal(await dlg.locator(".fb-newin").count(), 0, "clicking away with the name untouched drops it");
+      assert.equal(postsTo("/fs/mkdir").length, 2);
+      await row("app").click();
+
+      // The focus stays in the dialog.
+      await dlg.getByRole("button", { name: "Add project" }).focus();
+      await page.keyboard.press("Tab");
+      assert.equal(await page.evaluate(() => document.activeElement.getAttribute("aria-label")), "Close", "Tab wraps to the first control");
+      await page.keyboard.press("Shift+Tab");
+      assert.equal(await page.evaluate(() => document.activeElement.textContent), "Add project", "and Shift+Tab back");
+
+      // Add: the selected folder, and a session starts there.
+      await dlg.getByRole("button", { name: "Add project" }).click();
       await settle();
-      assert.deepEqual(lastPost("/workspaces/add").body, { path: "/w/fresh", start: true });
+      assert.deepEqual(lastPost("/workspaces/add").body, { path: "/w/app", start: true });
       assert.equal(await dlg.count(), 0);
+      assert.equal(await page.locator("#side").evaluate((e) => e.inert), false);
+
+      // It opens again where it was left; Esc closes and gives the focus back.
+      await page.evaluate(() => localStorage.setItem("smol.addproj.dir", "/w/deep"));
+      await opener.focus();
+      await page.keyboard.press("Enter");
+      await settle(250);
+      assert.equal(lastFs(), "/w/deep", "the last folder browsed");
+      await page.keyboard.press("Escape");
+      assert.equal(await page.locator(".fb").count(), 0);
+      assert.equal(await page.evaluate(() => document.activeElement && document.activeElement.id), "openfolder", "focus goes back to the opener");
+      await page.evaluate(() => localStorage.setItem("smol.addproj.dir", "/gone"));
+      await opener.click();
+      await settle(300);
+      assert.equal(lastFs(), "", "a remembered folder that is gone falls back to home");
+      assert.equal(await page.locator(".fb .fb-seg.cur").textContent(), "w");
+      await page.locator(".fb").getByRole("button", { name: "Cancel" }).click();
+      assert.equal(await page.locator(".fb").count(), 0);
+      assert.deepEqual(dialogs, [], "no alert, confirm or prompt");
+    });
+
+    await t.test("add project: a long path folds its middle into …, and no folder is ever clipped", async () => {
+      await page.locator("#openfolder").click();
+      const dlg = page.locator(".fb[role=dialog]");
+      await settle(250);
+      const pathIn = dlg.locator(".fb-pathin");
+      const goTo = async (p) => { await page.keyboard.press("Control+l"); await pathIn.fill(p); await page.keyboard.press("Enter"); await settle(250); };
+      // The visible breadcrumb: each button's text, whether its text is cut, and whether it sits inside the bar.
+      const crumbs = () => dlg.locator(".fb-crumbnav").evaluate((nav) => {
+        const r = nav.getBoundingClientRect();
+        return [...nav.querySelectorAll(".fb-seg")].filter((b) => b.getClientRects().length).map((b) => {
+          const q = b.getBoundingClientRect();
+          return { text: b.textContent, label: b.getAttribute("aria-label"), cur: b.classList.contains("cur"), cut: b.scrollWidth > b.clientWidth, inside: q.left >= r.left - 0.5 && q.right <= r.right + 0.5, ellipsis: getComputedStyle(b).textOverflow };
+        });
+      });
+      const whole = (c, what) => { for (const x of c) { assert.equal(x.cut, false, what + ": “" + x.text + "” is cut"); assert.equal(x.inside, true, what + ": “" + x.text + "” runs out of the bar"); } };
+
+      await goTo(DEEP);
+      const c = await crumbs();
+      assert.equal(c[0].text, "/", "the root stays");
+      assert.equal(c[1].label, "Show full path", "the middle folds into one …");
+      assert.equal(c[1].text, "…");
+      assert.equal(c[c.length - 1].text, "the-current-folder", "the current folder always shows");
+      assert.equal(c[c.length - 1].cur, true);
+      assert.ok(c.length - 1 < DEEP.split("/").length - 1, "some folders are folded away: " + c.map((x) => x.text).join(" › "));
+      whole(c, "deep path");
+      await shot("add-project-deep");
+
+      // Recomputed on resize: a narrower window folds more, a wider one gives them back.
+      await page.setViewportSize({ width: 760, height: 860 });
+      await settle(150);
+      const narrow = await crumbs();
+      assert.ok(narrow.length <= c.length);
+      assert.equal(narrow[narrow.length - 1].text, "the-current-folder");
+      whole(narrow, "narrow window");
+      await page.setViewportSize({ width: 1280, height: 860 });
+      await settle(150);
+      assert.deepEqual((await crumbs()).map((x) => x.text), c.map((x) => x.text), "back to the wide fit");
+
+      // "…" opens the path field with the whole path, like the pencil.
+      await dlg.getByRole("button", { name: "Show full path" }).click();
+      assert.equal(await pathIn.isVisible(), true);
+      assert.equal(await pathIn.inputValue(), DEEP);
+      await page.keyboard.press("Escape");
+      assert.equal(await dlg.locator(".fb-ell").isVisible(), true, "Esc brings the folded breadcrumb back");
+
+      // A short path shows every folder and no "…".
+      await goTo("/w/deep");
+      assert.deepEqual((await crumbs()).map((x) => x.text), ["/", "w", "deep"]);
+
+      // A name too long to fit even alone ends in an ellipsis; nothing else is cut.
+      await goTo(LONG);
+      const l = await crumbs();
+      const last = l[l.length - 1];
+      assert.equal(last.cur, true);
+      assert.equal(last.text, LONG.split("/").pop());
+      assert.equal(last.cut, true, "the current folder's name is shortened");
+      assert.equal(last.ellipsis, "ellipsis", "with an ellipsis at the end");
+      assert.equal(last.inside, true);
+      assert.deepEqual(l.slice(0, -1).map((x) => x.text), ["/", "…"]);
+      whole(l.slice(0, -1), "before a long name");
+      await shot("add-project-longname");
+      await goTo("/w");
+      await page.keyboard.press("Escape");
+      assert.equal(await page.locator(".fb").count(), 0);
     });
 
     await t.test("empty states keep the logo", async () => {
@@ -393,7 +634,29 @@ test("sidebar in a browser", { skip: chromium ? false : "Playwright not availabl
         await boot();
         await row("a3").hover();
         await shot("dark");
+        await page.locator("#openfolder").click();
+        await settle(300);
+        await page.locator(".fb .fb-row", { hasText: "fresh" }).click();
+        await shot("add-project-dark");
+        await page.locator(".fb").getByRole("button", { name: "New folder" }).click();
+        await page.keyboard.type("fresh");
+        await page.keyboard.press("Enter");
+        await settle(200);
+        await shot("add-project-newfolder-error-dark");
+        await page.keyboard.press("Escape");
+        await page.keyboard.press("Control+l");
+        await page.locator(".fb-pathin").fill(DEEP);
+        await page.keyboard.press("Enter");
+        await settle(300);
+        await shot("add-project-deep-dark");
+        await page.keyboard.press("Escape");
         await page.emulateMedia({ colorScheme: "light" });
+        await page.setViewportSize({ width: 600, height: 760 });
+        await page.locator("#openfolder").click();
+        await settle(300);
+        await shot("add-project-narrow");
+        await page.keyboard.press("Escape");
+        await page.setViewportSize({ width: 1280, height: 860 });
       });
     }
   } finally {

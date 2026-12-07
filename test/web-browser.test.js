@@ -194,7 +194,7 @@ test("web page in a browser", { skip: chromium ? false : "Playwright not availab
 
     await t.test("status-bar picker: anchored popover, fuzzy filter, keys, groups, stars", async () => {
       await page.locator("#status [data-via=models]").click();
-      assert.deepEqual(lastPost("/msg").body, { sid: "s1", text: "/models", via: "models" });
+      assert.deepEqual(lastPost("/msg").body, { sid: "s1", text: "/models" });
       replies["/select/star"] = (b) => ({ options: [{ label: "qwen3:27b", group: "Favorites", starred: b.index === 0 }, { label: "llama3:8b", group: "localhost", current: true }, { label: "gemma3:12b", group: "localhost" }] });
       await emit([{ t: "select", sid: "s1", id: 7, title: "Select model", via: "models", star: true, options: [
         { label: "qwen3:27b", group: "localhost" }, { label: "llama3:8b", group: "localhost", current: true }, { label: "gemma3:12b", group: "localhost" }] }]);
@@ -310,6 +310,41 @@ test("web page in a browser", { skip: chromium ? false : "Playwright not availab
       assert.match(await page.locator("#toasts").textContent(), /no longer available/, "errors show as toasts");
       delete replies["/msg"];
       assert.deepEqual(dialogs, [], "no blocking dialogs");
+    });
+
+    await t.test("settings mid-turn: never a queue chip, the popover keeps the reply whole, notices are toasts", async () => {
+      const input = page.locator("#input");
+      await emit([state("s1", { busy: "thinking" }), { t: "busy", sid: "s1", label: "thinking" }, { t: "token", sid: "s1", s: "Working on **the" }]);
+      await settle();
+      for (const text of ["/effort high", "/model next"]) {
+        await input.fill(text);
+        await settle();
+        await page.keyboard.press("Enter");
+        assert.deepEqual(lastPost("/msg").body, { sid: "s1", text, attachments: [] });
+        assert.equal(await page.locator("#queuerow").isHidden(), true, text + " is not shown as queued");
+      }
+      // The settings picker opens mid-stream as a popover; the reply goes on in the same block.
+      await emit([{ t: "select", sid: "s1", id: 31, title: "Reasoning effort", via: "effort", options: [{ label: "default", current: true }, { label: "high" }] }]);
+      await settle();
+      assert.equal(await page.locator(".chooser.popover").count(), 1);
+      await emit([{ t: "token", sid: "s1", s: " parser**." }]);
+      await settle();
+      assert.equal(await log().locator(".md").last().locator("strong").last().textContent(), "the parser", "the reply was not split");
+      await page.keyboard.press("ArrowDown");
+      await page.keyboard.press("Enter");
+      assert.deepEqual(lastPost("/select").body, { sid: "s1", id: 31, index: 1 });
+      await emit([{ t: "answered", sid: "s1", id: 31 }, state("s1", { busy: "thinking", effort: "high" }),
+        { t: "notice", sid: "s1", kind: "status", s: "effort high · applies from the next step" }]);
+      await settle();
+      assert.equal(await page.locator("#status .eff").textContent(), "high", "the chip shows the new effort at once");
+      assert.match(await page.locator("#toasts").textContent(), /effort high · applies from the next step/);
+      assert.doesNotMatch(await log().textContent(), /applies from the next step/, "a notice is not a transcript line");
+      // A plain message while busy is still queued.
+      await input.fill("then this");
+      await page.keyboard.press("Enter");
+      assert.match(await page.locator("#queuerow").textContent(), /then this/);
+      await emit([{ t: "turnend", sid: "s1", label: "done" }, state("s1", { busy: null, queued: [] }), { t: "busy", sid: "s1", label: null }]);
+      await settle();
     });
 
     await t.test("ctrl+k palette: commands, sessions, actions", async () => {

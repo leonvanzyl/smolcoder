@@ -1,6 +1,7 @@
 // What the web sidebar shows beside each project and session, gathered from
-// the file system and git: the folder picker listing (with prefix
-// completion), sibling-project suggestions, project favicons, the branch and
+// the file system and git: the "Add project" folder browser (listing with
+// prefix completion, the Places rail, New folder), sibling-project
+// suggestions, project favicons, the branch and
 // `+N −M` of a working tree, session search, and git worktrees for sessions
 // started on a branch. All of it is UI metadata: none of it reaches the model.
 
@@ -52,17 +53,132 @@ function listRoots(): string[] {
   return roots;
 }
 
+// ---- places: the folder browser's rail ------------------------------------------
+
+export interface Place {
+  name: string;
+  path: string;
+  /** Picks the rail's glyph: home, desktop, documents, downloads or dev. */
+  kind: string;
+}
+
+/** Folders under home that people keep projects (and downloads) in, in the
+ * rail's order. Only those that exist are listed. */
+const PLACE_CANDIDATES: { rel: string; kind: string }[] = [
+  { rel: "Desktop", kind: "desktop" },
+  { rel: "Documents", kind: "documents" },
+  { rel: "Downloads", kind: "downloads" },
+  { rel: "code", kind: "dev" },
+  { rel: "projects", kind: "dev" },
+  { rel: "src", kind: "dev" },
+  { rel: "dev", kind: "dev" },
+  { rel: "Developer", kind: "dev" },
+  { rel: "repos", kind: "dev" },
+  { rel: "source/repos", kind: "dev" },
+  { rel: "workspace", kind: "dev" },
+];
+
+/** `rel` under `base` as it is spelled on disk (exact name first, then any
+ * casing), or null when it is not a folder there. */
+function findChildDir(base: string, rel: string): string | null {
+  let dir = base;
+  for (const seg of rel.split("/")) {
+    let names: string[];
+    try {
+      names = fs.readdirSync(dir);
+    } catch {
+      return null;
+    }
+    const hit = names.includes(seg) ? seg : names.find((n) => n.toLowerCase() === seg.toLowerCase());
+    if (!hit) return null;
+    dir = path.join(dir, hit);
+  }
+  return isDir(dir) ? dir : null;
+}
+
+let placesCache: { key: string; at: number; places: Place[] } | null = null;
+
+/** Home, then the usual folders under it that exist. On Windows a Desktop or
+ * Documents that OneDrive backs up lives in the OneDrive folder; that one
+ * wins when it exists. Re-checked at most once a minute. */
+export function listPlaces(home: string = os.homedir(), env: NodeJS.ProcessEnv = process.env): Place[] {
+  const oneDrive = env.OneDrive || env.OneDriveConsumer || "";
+  const key = home + "\n" + oneDrive;
+  if (placesCache && placesCache.key === key && Date.now() - placesCache.at < 60_000) return placesCache.places;
+  const places: Place[] = [{ name: "Home", path: home, kind: "home" }];
+  const seen = new Set([workspaceKey(home)]);
+  for (const c of PLACE_CANDIDATES) {
+    const moved = oneDrive && (c.kind === "desktop" || c.kind === "documents") ? findChildDir(oneDrive, c.rel) : null;
+    const found = moved || findChildDir(home, c.rel);
+    if (!found || seen.has(workspaceKey(found))) continue;
+    seen.add(workspaceKey(found));
+    const base = moved ? oneDrive : home;
+    places.push({ name: path.relative(base, found).replace(/\\/g, "/"), path: found, kind: c.kind });
+  }
+  placesCache = { key, at: Date.now(), places };
+  return places;
+}
+
+// ---- new folder -----------------------------------------------------------------
+
+const WIN_RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
+
+/** Why `name` (already trimmed) cannot name a new folder, or null when it can. */
+export function folderNameProblem(name: string, platform: NodeJS.Platform = process.platform): string | null {
+  if (!name) return "Type a name for the folder";
+  if (name.length > 255) return "That name is too long (255 characters at most)";
+  if (name === "." || name === "..") return `“${name}” can't be used as a folder name`;
+  if (/[\\/]/.test(name)) return "A folder name can't contain / or \\";
+  if (/[\x00-\x1f\x7f]/.test(name)) return "A folder name can't contain control characters";
+  if (platform === "win32") {
+    if (/[<>:"|?*]/.test(name)) return 'A folder name can\'t contain any of < > : " | ? *';
+    if (/[. ]$/.test(name)) return "A folder name can't end with a dot or a space";
+    if (WIN_RESERVED.test(name)) return `“${name}” is a reserved name on Windows`;
+  }
+  return null;
+}
+
+/** The folder browser's "New folder": one new folder `name` in `parent`
+ * (`~` expanded). Never recursive, never over an existing file or folder. */
+export function makeDir(parent: unknown, name: unknown): { path: string } | { error: string } {
+  const n = String(name ?? "").trim();
+  const problem = folderNameProblem(n);
+  if (problem) return { error: problem };
+  const p = String(parent ?? "").trim();
+  if (!p) return { error: "parent folder is required" };
+  const dir = path.resolve(expandHome(p));
+  if (!isDir(dir)) return { error: `not a folder: ${dir}` };
+  const target = path.join(dir, n);
+  let existing: fs.Stats | null = null;
+  try {
+    existing = fs.lstatSync(target);
+  } catch {
+    /* the name is free */
+  }
+  if (existing) return { error: existing.isDirectory() ? `A folder named “${n}” already exists` : `A file named “${n}” already exists` };
+  try {
+    fs.mkdirSync(target);
+  } catch (err: any) {
+    if (err?.code === "EEXIST") return { error: `A folder named “${n}” already exists` };
+    if (err?.code === "EACCES" || err?.code === "EPERM") return { error: `You don't have permission to create a folder in ${dir}` };
+    return { error: `Could not create the folder: ${err?.message ?? err}` };
+  }
+  return { path: target };
+}
+
+// ---- folder listing ---------------------------------------------------------------
+
 const SKIP_DIRS = /^(node_modules|\$recycle\.bin|system volume information|windows|program files( \(x86\))?|programdata|appdata)$/i;
 
 /** A folder the picker would list (not hidden, not system clutter). */
 const listable = (name: string) => !name.startsWith(".") && !SKIP_DIRS.test(name);
 
-/** Folder listing for the "open folder" picker. */
+/** Folder listing for the "Add project" folder browser. */
 export function browseDir(input: string | null | undefined): Record<string, any> {
   const home = os.homedir();
   const target = input && input.trim() ? path.resolve(expandHome(input.trim())) : home;
   const roots = listRoots();
-  const base = { path: target, display: tilde(target), home, roots };
+  const base = { path: target, display: tilde(target), home, roots, places: listPlaces(home) };
   let st: fs.Stats;
   try {
     st = fs.statSync(target);
@@ -146,8 +262,9 @@ export async function browseDirAsync(
   const home = os.homedir();
   const target = input && input.trim() ? path.resolve(expandHome(input.trim())) : home;
   const roots = listRoots();
-  const base = { path: target, display: tilde(target), home, roots };
-  const fail = (error: string) => ({ ...base, error, parent: path.dirname(target), dirs: [] });
+  const base = { path: target, display: tilde(target), home, roots, places: listPlaces(home) };
+  const up = path.dirname(target);
+  const fail = (error: string) => ({ ...base, error, parent: up === target ? null : up, dirs: [] });
   try {
     if (!(await fs.promises.stat(target)).isDirectory()) return fail(`not a folder: ${target}`);
   } catch {
@@ -168,6 +285,7 @@ export async function browseDirAsync(
       if (e.isDirectory() && listable(e.name) && (!opts.filter || opts.filter(e.name))) names.push(e.name);
     }
   } catch (err: any) {
+    if (err?.code === "EACCES" || err?.code === "EPERM") return fail(`You don't have permission to open ${target}`);
     return fail(`cannot read ${target}: ${err?.message ?? err}`);
   } finally {
     try {
@@ -186,8 +304,7 @@ export async function browseDirAsync(
       return { name, path: full, project };
     })
   );
-  const parent = path.dirname(target);
-  return { ...base, parent: parent === target ? null : parent, dirs, project: await isProjectAsync(target), ...(truncated ? { truncated } : {}) };
+  return { ...base, parent: up === target ? null : up, dirs, project: await isProjectAsync(target), ...(truncated ? { truncated } : {}) };
 }
 
 /** completeDir without blocking the hub (see browseDirAsync). */

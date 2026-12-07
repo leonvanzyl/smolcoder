@@ -82,6 +82,25 @@ export interface SelectOpts {
   onStar?: (index: number) => SelectOption[];
 }
 
+/** What a settings command (/mode, /effort, /models) talks to. It runs beside
+ * the input loop, even mid-turn: its pickers must not take the place of the
+ * turn's own questions, and while a turn runs its lines are notices rather
+ * than transcript lines. */
+export interface SideUI {
+  select(title: string, options: SelectOption[], opts?: SelectOpts): Promise<number | null>;
+  prompt(title: string, placeholder?: string, opts?: PromptOptions): Promise<string | null>;
+  println(s?: string): void;
+  status(s: string): void;
+  warn(s: string): void;
+  error(s: string): void;
+  startSpinner(label: string): void;
+  stopSpinner(): void;
+  refresh(): void;
+  /** A newer settings command took over: an open picker answers null, and so
+   * does every later one. */
+  cancel?(): void;
+}
+
 /** The full surface the interactive session loop drives — implemented by the
  * terminal Tui and by the WebUI (--web). */
 export interface SessionUI extends AgentUI {
@@ -91,6 +110,13 @@ export interface SessionUI extends AgentUI {
   onModeCycle: (() => void) | null;
   onCancel: (() => void) | null;
   onExit: (() => void) | null;
+  /** Set by the session: run a settings command (/mode, /effort, /models) at
+   * once, beside the input loop and any running turn — never queued, never a
+   * turn. False when `line` is not one. */
+  onSideCommand?: ((line: string) => boolean) | null;
+  /** The UI a settings command talks to (`name`: mode, effort or models).
+   * Without it, the session uses this UI itself. */
+  sideUI?(name: string): SideUI;
   start(): void;
   close(): void;
   /** The next user turn: plain text, or text plus attachments from the web UI. */

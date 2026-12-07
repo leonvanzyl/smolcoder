@@ -1,7 +1,7 @@
 // Page-side fixes in a real browser, against a fake event stream and a fake
 // hub: Option typing on a Mac, the palette's "New session" from a worktree
 // session, sidebar rebuilds per snapshot, notifications for replays, the
-// paused queue, folder completion debounce, toast placement, "thought
+// paused queue, typed paths in the folder browser, toast placement, "thought
 // briefly", the narrow-screen scrim, the /undo redraw and the kept-worktree
 // notice. Skipped unless Playwright can be loaded (set PLAYWRIGHT_PATH and
 // CHROME_PATH as for test/web-browser.test.js).
@@ -159,15 +159,24 @@ test("web page fixes in a browser", { skip: chromium ? false : "Playwright not a
       await context.close();
     });
 
-    await t.test("folder completion asks the hub once per pause in typing, and Enter waits for the fresh list", async () => {
+    await t.test("a typed path in the folder browser asks the hub on Enter, not on every key, and Add takes it", async () => {
       const { context, page, fsCalls, postsTo, settle } = await openPage(browser);
       await page.evaluate(() => openAddProject());
+      await settle(300);
+      const before = fsCalls.length;
+      assert.equal(before, 1, "one listing to open with: " + JSON.stringify(fsCalls));
+      await page.keyboard.press("Control+l");
       await page.keyboard.type("/w/fresh/", { delay: 15 });
+      assert.equal(fsCalls.length, before, "nothing asked while typing: " + JSON.stringify(fsCalls));
       await page.keyboard.press("Enter");
-      await settle(400);
-      assert.ok(fsCalls.length <= 2, "not one request per key: " + JSON.stringify(fsCalls));
+      await settle(300);
+      assert.equal(fsCalls.length, before + 1);
       assert.equal(fsCalls[fsCalls.length - 1], "/w/fresh/");
-      assert.deepEqual(postsTo("/workspaces/add").pop().body, { path: "/w/fresh", start: true }, "Enter added what was typed");
+      assert.equal(postsTo("/workspaces/add").length, 0, "Enter in the path goes there; it does not add");
+      await page.keyboard.press("Control+Enter");
+      await settle(300);
+      assert.deepEqual(postsTo("/workspaces/add").pop().body, { path: "/w/fresh", start: true }, "Ctrl+Enter adds the folder on screen");
+      assert.equal(await page.locator(".fb").count(), 0);
       await context.close();
     });
 

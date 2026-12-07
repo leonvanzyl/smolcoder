@@ -59,7 +59,7 @@ import { Effort, Msg, Provider } from "./providers/types";
 import { Mode, MODE_LABELS, ToolContext } from "./tools/index";
 import { pickShell } from "./tools/shell";
 import { TaskManager } from "./tools/tasks";
-import { renderPlan, SelectOption, SessionUI, SlashCommand } from "./ui";
+import { renderPlan, SelectOption, SessionUI, SideUI, SlashCommand } from "./ui";
 import { c, truncateEnd } from "./util";
 import { setUpdateChecks, updateChecksSetting } from "./update";
 
@@ -92,6 +92,13 @@ export interface SessionPrefs {
 export const SLASH_COMMANDS: SlashCommand[] = BUILTIN_COMMANDS;
 
 export const MODE_ORDER: Mode[] = ["ro", "edit", "bypass"];
+
+/** Settings, not messages: these commands run at once, beside the input loop
+ * and any running turn (see Session.runSideCommand). */
+export const SETTINGS_COMMANDS = ["mode", "effort", "models"];
+
+/** Said when a setting changes mid-turn: the request in flight keeps going. */
+const NEXT_STEP = " · applies from the next step";
 
 // ---- model selection helpers (shared with the headless path) --------------
 
@@ -521,6 +528,8 @@ export class Session {
   private readonly dataDir: string;
   private persistence: Persistence | null = null;
   private ended = false;
+  /** The settings command running beside the loop, if any (one at a time). */
+  private sideRun: { ui: SideUI; done: Promise<void> } | null = null;
 
   constructor(
     readonly ui: SessionUI,
@@ -558,7 +567,9 @@ export class Session {
       const next = MODE_ORDER[(MODE_ORDER.indexOf(this.agent.mode) + 1) % MODE_ORDER.length];
       this.agent.setMode(next, this.sysPrompt(next));
       this.persist();
+      if (this.turnRunning) (ui.sideUI?.("mode") ?? ui).status(`· ${MODE_LABELS[next]} mode${NEXT_STEP}`);
     };
+    ui.onSideCommand = (line) => this.runSideCommand(line);
     ui.onCancel = () => this.agent.cancel();
     ui.onExit = () => void this.shutdown();
     reportCompactions(this.bus, ui);
@@ -579,6 +590,11 @@ export class Session {
 
   private persist(): void {
     updateConfig({ lastModel: this.chosen.id, lastModelUrl: this.chosen.baseUrl, lastMode: this.agent.mode, effort: this.effort });
+  }
+
+  /** A user turn is running: a settings change applies from its next request. */
+  private get turnRunning(): boolean {
+    return this.agent.outcome === "running";
   }
 
   // ---- commands ---------------------------------------------------------------
@@ -878,6 +894,41 @@ export class Session {
     }
   }
 
+  /** /mode, /effort and /models (also /model and /models next): run now,
+   * beside the input loop. Mid-turn the change applies from the agent's next
+   * request; the one in flight is not interrupted. Never queued, never a turn.
+   * False when `line` is not one of them. One runs at a time: a new one takes
+   * over from one still open (its picker answers null) and starts when that
+   * one has finished. */
+  runSideCommand(line: string): boolean {
+    const slash = parseSlash(line.trim());
+    const name = slash ? findCommand(slash.name, BUILTIN_COMMANDS)?.name : undefined;
+    if (!slash || !name || !SETTINGS_COMMANDS.includes(name) || this.ended) return false;
+    const prev = this.sideRun;
+    prev?.ui.cancel?.();
+    const ui: SideUI = this.ui.sideUI?.(name) ?? this.ui;
+    const run = { ui, done: Promise.resolve() };
+    this.sideRun = run;
+    const go = async (): Promise<void> => {
+      try {
+        if (!this.ended) await this.settingCommand(name, slash.args[0], ui);
+      } catch (err: any) {
+        ui.error(String(err?.message ?? err));
+      } finally {
+        if (this.sideRun === run) this.sideRun = null;
+        if (!this.ended) ui.refresh();
+      }
+    };
+    run.done = prev ? prev.done.then(go) : go();
+    return true;
+  }
+
+  private async settingCommand(name: string, arg: string | undefined, ui: SideUI): Promise<void> {
+    if (name === "models") await (arg === "next" ? this.nextRecentModel(ui) : this.switchModel(ui));
+    else if (name === "mode") await this.setMode(arg, ui);
+    else await this.setEffort(arg, ui);
+  }
+
   /** One slash command. Returns "exit" when the session has ended. */
   private async runCommand(name: string, slash: { name: string; rest: string; args: string[] }): Promise<"exit" | void> {
     const { ui, agent, toolCtx, taskManager } = this;
@@ -889,15 +940,11 @@ export class Session {
       case "help":
         ui.println(this.helpText());
         break;
+      // A UI without onSideCommand (scripts, tests) still sends these here.
       case "models":
-        if (arg === "next") await this.nextRecentModel();
-        else await this.switchModel();
-        break;
       case "mode":
-        await this.setMode(arg);
-        break;
       case "effort":
-        await this.setEffort(arg);
+        await this.settingCommand(name, arg, ui);
         break;
       case "plan":
         if (toolCtx.plan.exists) ui.println(renderPlan(toolCtx.plan));
@@ -969,6 +1016,7 @@ export class Session {
   async shutdown(): Promise<void> {
     if (this.ended) return;
     this.ended = true;
+    this.sideRun?.ui.cancel?.();
     this.agent.cancel();
     try {
       await this.bus.emit("session_end");
@@ -1104,8 +1152,7 @@ export class Session {
 
   // ---- models -----------------------------------------------------------------
 
-  private async switchModel(): Promise<void> {
-    const { ui } = this;
+  private async switchModel(ui: SideUI = this.ui): Promise<void> {
     // The picker opens on the last scan right away and rescans in the
     // background; "Refresh" waits for a fresh scan. It is also where other
     // machines are added and managed; after either, scan and reopen.
@@ -1141,7 +1188,7 @@ export class Session {
       const idx = await ui.select("Select model", [...rows.options, ...extra], { onStar });
       if (idx === null) return;
       if (idx < rows.models.length) {
-        if (await this.useModel(rows.models[idx])) recordRecentModel(modelRef(this.chosen));
+        if (await this.useModel(rows.models[idx], ui)) recordRecentModel(modelRef(this.chosen));
         return;
       }
       const row = extra[idx - rows.models.length];
@@ -1153,8 +1200,7 @@ export class Session {
 
   /** `/models next` (F2): the next model in the recent list, without a picker.
    * Cycling does not reorder the list, so pressing it again walks on. */
-  private async nextRecentModel(): Promise<void> {
-    const { ui } = this;
+  private async nextRecentModel(ui: SideUI = this.ui): Promise<void> {
     const recents = loadConfig().recentModels ?? [];
     const at = recents.findIndex((r) => sameModel(r, this.chosen));
     const order = [...recents.slice(at + 1), ...recents.slice(0, Math.max(0, at))].filter((r) => !sameModel(r, this.chosen));
@@ -1171,15 +1217,15 @@ export class Session {
         m = hit ? (await withCapabilities([hit]))[0] : undefined;
         ui.stopSpinner();
       }
-      if (m && (await this.useModel(m))) return;
+      if (m && (await this.useModel(m, ui))) return;
       ui.status(`· ${ref.id} is not available right now`);
     }
   }
 
   /** Load a model and make it this session's: its remembered effort comes
    * with it. False when it could not be loaded. */
-  private async useModel(target: DetectedModel): Promise<boolean> {
-    const { ui, agent } = this;
+  private async useModel(target: DetectedModel, ui: SideUI = this.ui): Promise<boolean> {
+    const { agent } = this;
     let next: DetectedModel;
     ui.startSpinner(`loading ${target.id}`);
     try {
@@ -1200,7 +1246,7 @@ export class Session {
     agent.setProvider(p, this.sysPrompt(agent.mode));
     this.ctxMgr.setWindow(next.contextWindow, p.maxOutputTokens);
     this.persist();
-    ui.println(sessionLine(next, agent.mode));
+    ui.println(sessionLine(next, agent.mode) + (this.turnRunning ? NEXT_STEP : ""));
     if (restored) ui.status(`· effort ${p.effortLabel() ?? this.effort ?? "default"} (remembered for ${next.id})`);
     for (const note of modelNotes(next)) ui.warn(`  ${note}`);
     const advice = effortAdvice(next, this.effort);
@@ -1208,8 +1254,8 @@ export class Session {
     return true;
   }
 
-  private async setMode(arg?: string): Promise<void> {
-    const { ui, agent } = this;
+  private async setMode(arg?: string, ui: SideUI = this.ui): Promise<void> {
+    const { agent } = this;
     let next: Mode | undefined =
       arg === "ro" || arg === "read-only"
         ? "ro"
@@ -1229,10 +1275,11 @@ export class Session {
     }
     agent.setMode(next, this.sysPrompt(next));
     this.persist();
+    if (this.turnRunning) ui.status(`· ${MODE_LABELS[next]} mode${NEXT_STEP}`);
   }
 
-  private async setEffort(arg?: string): Promise<void> {
-    const { ui, agent } = this;
+  private async setEffort(arg?: string, ui: SideUI = this.ui): Promise<void> {
+    const { agent } = this;
     let next: Effort | null | undefined;
     if (arg && (EFFORT_LEVELS as string[]).includes(arg)) {
       next = arg === "default" ? null : (arg as Effort);
@@ -1246,7 +1293,7 @@ export class Session {
     this.persist();
     saveModelEffort(this.chosen.id, this.effort);
     const label = agent.provider.effortLabel();
-    ui.status(`· effort ${label ?? this.effort ?? "default"}`);
+    ui.status(`· effort ${label ?? this.effort ?? "default"}${this.turnRunning ? NEXT_STEP : ""}`);
     const advice = effortAdvice(this.chosen, this.effort);
     if (advice) ui.warn(`  ${advice}`);
   }

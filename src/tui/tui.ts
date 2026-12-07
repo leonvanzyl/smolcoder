@@ -23,7 +23,7 @@ import { COMMAND_GROUPS, KEYBOARD, findCommand } from "../commands";
 import { DATA_DIR } from "../config";
 import { LOGO_ROWS, LOGO_WIDTH } from "../logo";
 import { Plan } from "../plan";
-import { PromptOptions, SelectOption, SelectOpts, SessionUI, SlashCommand, ToolOutcome } from "../ui";
+import { PromptOptions, SelectOption, SelectOpts, SessionUI, SideUI, SlashCommand, ToolOutcome } from "../ui";
 import { fuzzyFilter } from "../util";
 import {
   AssistantBlock,
@@ -49,6 +49,11 @@ import { DEFAULT, luminance, oscColor, setTheme, theme } from "./theme";
 import { middleTruncate, stringWidth, stripAnsi, truncateWidth, wrapAnsi } from "./width";
 
 type State = "hidden" | "idle" | "select" | "confirm" | "prompt" | "panel";
+
+/** A settings command's UI (see Tui.sideUI); `dead` once it gave way. */
+interface SideOwner {
+  dead: boolean;
+}
 
 const MENU_ROWS = 8;
 const LIST_ROWS = 18;
@@ -255,6 +260,7 @@ export class Tui implements SessionUI {
   onModeCycle: (() => void) | null = null;
   onCancel: (() => void) | null = null;
   onExit: (() => void) | null = null;
+  onSideCommand: ((line: string) => boolean) | null = null;
   placeholder = "Ask anything, or describe a change…";
   /** Shown on the footer's left (the workspace path). */
   hintLeft = "";
@@ -301,6 +307,8 @@ export class Tui implements SessionUI {
     /** First visible row. */
     top: number;
     resolve: (i: number | null) => void;
+    /** Opened by a settings command (see sideUI). */
+    side?: SideOwner;
   } | null = null;
   private promptState: {
     title: string;
@@ -308,7 +316,10 @@ export class Tui implements SessionUI {
     secret?: boolean;
     ed: LineEditor;
     resolve: (s: string | null) => void;
+    side?: SideOwner;
   } | null = null;
+  /** The footer spinner is a settings command's (loading a model between turns). */
+  private sideSpin = false;
   private confirmState: {
     command: string;
     reason?: string;
@@ -436,7 +447,8 @@ export class Tui implements SessionUI {
     this.histIdx = -1;
     this.menuIndex = 0;
     this.menuClosedFor = null;
-    this.state = "idle";
+    // A settings picker still open stays; it comes back here when it closes.
+    if (!this.sideAskOpen()) this.state = "idle";
     const p = new Promise<string>((res) => (this.submitResolve = res));
     if (this.queued !== null) {
       const q = this.queued;
@@ -447,13 +459,14 @@ export class Tui implements SessionUI {
   }
 
   select(title: string, options: SelectOption[], opts?: SelectOpts): Promise<number | null> {
+    this.dropSideAsk();
     return this.openSelect(title, options, opts);
   }
 
-  private openSelect(title: string, options: DialogOption[], opts?: SelectOpts): Promise<number | null> {
+  private openSelect(title: string, options: DialogOption[], opts?: SelectOpts, side?: SideOwner): Promise<number | null> {
     this.state = "select";
     return new Promise((resolve) => {
-      this.sel = { title, options, opts, filter: "", index: 0, top: 0, resolve };
+      this.sel = { title, options, opts, filter: "", index: 0, top: 0, resolve, side };
       const cur = this.selItems().findIndex((oi) => options[oi]?.current);
       this.sel.index = Math.max(0, cur);
       this.render();
@@ -461,14 +474,20 @@ export class Tui implements SessionUI {
   }
 
   prompt(title: string, placeholder = "", opts: PromptOptions = {}): Promise<string | null> {
+    this.dropSideAsk();
+    return this.openPrompt(title, placeholder, opts);
+  }
+
+  private openPrompt(title: string, placeholder: string, opts: PromptOptions, side?: SideOwner): Promise<string | null> {
     this.state = "prompt";
     return new Promise((resolve) => {
-      this.promptState = { title, placeholder, secret: opts.secret, ed: new LineEditor(), resolve };
+      this.promptState = { title, placeholder, secret: opts.secret, ed: new LineEditor(), resolve, side };
       this.render();
     });
   }
 
   confirmCommand(command: string, reason?: string): Promise<"yes" | "no" | "always"> {
+    this.dropSideAsk();
     this.state = "confirm";
     return new Promise((resolve) => {
       this.confirmState = { command, reason, index: 0, resolve };
@@ -476,10 +495,77 @@ export class Tui implements SessionUI {
     });
   }
 
+  // ---- settings commands beside the turn ------------------------------------------
+
+  /** What a settings command (/mode, /effort, /models) talks to. It runs
+   * beside the input loop, even mid-turn: its picker opens over the running
+   * turn, gives way (answering null, as does every later one) the moment the
+   * turn asks something itself, and closes back to the prompt or the running
+   * turn. While a turn runs, its lines and progress are toasts. */
+  sideUI(): SideUI {
+    const owner: SideOwner = { dead: false };
+    // Never over another dialog: the turn's questions, the palette, a panel.
+    const free = () => !owner.dead && !this.closed && (this.state === "idle" || this.state === "hidden");
+    // Mid-turn a line would land in the middle of the turn's output: a toast.
+    const toast = (s: string, level: Toast["level"]) => {
+      const text = stripAnsi(s).trim();
+      if (text) this.toast(text, level);
+    };
+    return {
+      select: (title, options, opts) => (free() ? this.openSelect(title, options, opts, owner) : Promise.resolve(null)),
+      prompt: (title, placeholder = "", opts = {}) => (free() ? this.openPrompt(title, placeholder, opts, owner) : Promise.resolve(null)),
+      println: (s = "") => (this.busy ? toast(s, "info") : this.println(s)),
+      status: (s) => (this.busy ? toast(s, "info") : this.status(s)),
+      warn: (s) => (this.busy ? toast(s, "warn") : this.warn(s)),
+      error: (s) => (this.busy ? toast(s, "error") : this.error(s)),
+      startSpinner: (label) => {
+        if (this.busy) return this.toast(`${label}…`, "info");
+        this.startSpinner(label);
+        this.sideSpin = true;
+      },
+      stopSpinner: () => {
+        if (this.sideSpin) this.stopSpinner();
+      },
+      refresh: () => this.render(),
+      cancel: () => {
+        owner.dead = true;
+        if (this.sel?.side === owner) this.endSelect(null);
+        if (this.promptState?.side === owner) this.endPrompt(null);
+      },
+    };
+  }
+
+  private sideAskOpen(): boolean {
+    return (this.state === "select" && !!this.sel?.side) || (this.state === "prompt" && !!this.promptState?.side);
+  }
+
+  /** Where a settings picker closes to: the prompt when the session waits for
+   * input, else the running turn (or command). */
+  private restState(): State {
+    return this.submitResolve ? "idle" : "hidden";
+  }
+
+  /** The turn (or a command) asks the user something: a settings picker still
+   * open gives way. It answers null and its command opens no more. */
+  private dropSideAsk(): void {
+    const s = this.sel;
+    if (s?.side) {
+      s.side.dead = true;
+      this.sel = null;
+      s.resolve(null);
+    }
+    const p = this.promptState;
+    if (p?.side) {
+      p.side.dead = true;
+      this.promptState = null;
+      p.resolve(null);
+    }
+  }
+
   /** A new prompt: the running turn is over. */
   private endRun(): void {
     this.finishStreams();
-    this.spinLabel = null;
+    if (!this.sideSpin) this.spinLabel = null; // a model still loading keeps its spinner
     this.busy = false;
   }
 
@@ -675,12 +761,27 @@ export class Tui implements SessionUI {
     if (key.type === "enter") {
       const text = this.ed.buffer.trim();
       if (!text) return;
-      this.queued = text;
       this.ed.clear();
+      // A setting (/mode, /effort, /models) applies now, not after the turn.
+      if (this.sideCommand(text)) return this.render();
+      this.queued = text;
       this.toast(this.busy ? "Queued: sent when this turn finishes" : "Queued: sent when the session is ready", "info");
       return this.render();
     }
+    if (key.type === "shifttab" && this.onModeCycle) {
+      this.onModeCycle();
+      return this.render();
+    }
+    if (key.type === "f2" && this.sideCommand("/models next")) return this.render();
     if (this.editKey(key)) return this.render();
+  }
+
+  /** Run a settings command now, beside the loop; false when `text` is not one. */
+  private sideCommand(text: string): boolean {
+    if (!text.startsWith("/") || !this.onSideCommand?.(text)) return false;
+    this.hist.add(text);
+    this.notice = null;
+    return true;
   }
 
   private keyIdle(key: Key): void {
@@ -868,9 +969,12 @@ export class Tui implements SessionUI {
         return;
       }
     }
-    this.hist.add(text);
+    // Settings run at once, beside the loop: the prompt stays where it is.
     this.ed.clear();
-    this.state = "hidden";
+    if (this.sideCommand(text)) return this.render();
+    this.hist.add(text);
+    // (A settings picker still open stays up; it closes back to the turn.)
+    if (!this.sideAskOpen()) this.state = "hidden";
     this.notice = null;
     this.selection = null;
     if (!text.startsWith("/")) {
@@ -1090,20 +1194,26 @@ export class Tui implements SessionUI {
   private endSelect(result: number | null): void {
     const s = this.sel!;
     this.sel = null;
-    this.state = "hidden";
+    this.state = s.side ? this.restState() : "hidden";
     this.render();
     s.resolve(result);
   }
 
+  private endPrompt(value: string | null): void {
+    const p = this.promptState!;
+    this.promptState = null;
+    this.state = p.side ? this.restState() : "hidden";
+    const note = `${p.title}: ${value === null ? "cancelled" : p.secret ? "(hidden)" : value}`;
+    // A settings prompt answered mid-turn stays out of the turn's transcript.
+    if (p.side && this.busy) this.toast(note, "info");
+    else this.add({ kind: "note", level: "status", text: note, id: 0, ver: 0 });
+    this.render();
+    p.resolve(value);
+  }
+
   private keyPrompt(key: Key): void {
     const p = this.promptState!;
-    const finish = (value: string | null) => {
-      this.promptState = null;
-      this.state = "hidden";
-      this.add({ kind: "note", level: "status", text: `${p.title}: ${value === null ? "cancelled" : p.secret ? "(hidden)" : value}`, id: 0, ver: 0 });
-      this.render();
-      p.resolve(value);
-    };
+    const finish = (value: string | null) => this.endPrompt(value);
     switch (key.type) {
       case "char":
       case "text":
@@ -2738,6 +2848,7 @@ export class Tui implements SessionUI {
   /** The spinner sits in the footer; its label is the action. */
   startSpinner(label: string): void {
     if (this.closed) return;
+    this.sideSpin = false;
     this.spinLabel = label;
     this.spinStart = Date.now();
     this.startTick();
@@ -2745,6 +2856,7 @@ export class Tui implements SessionUI {
   }
 
   stopSpinner(): void {
+    this.sideSpin = false;
     if (this.spinLabel === null) return;
     this.spinLabel = null;
     this.schedule();

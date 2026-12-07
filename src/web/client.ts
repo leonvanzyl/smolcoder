@@ -112,7 +112,7 @@ function placeToasts() {
   box.style.zIndex = "";
   const b = box.getBoundingClientRect();
   const overlays = [];
-  for (const n of document.querySelectorAll(".chooser.palette, .chooser.popover, .sb-menu, .upd-pop, #menu, dialog[open], #modal:not([hidden]) .dlg")) {
+  for (const n of document.querySelectorAll(".chooser.palette, .chooser.popover, .sb-menu, .upd-pop, #menu, dialog[open], .fb")) {
     const r = n.getBoundingClientRect();
     if (r.width && r.height && r.left < b.right && r.right > b.left) overlays.push(r);
   }
@@ -557,9 +557,10 @@ function renderBusy() {
   stick();
 }
 
-// The status-bar pickers send their command with "via", so the select it
-// opens comes back marked and is drawn as a popover on that button.
-function pick(v, name) { post("/msg", { sid: v.sid, text: "/" + name, via: name }); }
+// Settings, not messages: the server runs these at once, even mid-turn, and
+// their select comes back marked with "via" to open as a popover on its chip.
+const SETTINGS_CMD = /^\/(mode|effort|models?)(\s|$)/i;
+function pick(v, name) { post("/msg", { sid: v.sid, text: "/" + name }); }
 function renderState(v) {
   for (const t of v.tabs) if (t.kind === "browser") fillUrls(t, v.state.urls || []);
   if (v !== active) return;
@@ -808,6 +809,10 @@ function handle(m) {
       notify(v, "Done", m.label);
       break;
     case "busy": setBusy(v, m.label); break;
+    // A settings change while a turn runs: a toast, never part of the transcript.
+    case "notice":
+      if (v === active && !replaying && !replayEvent) toast(m.s, { kind: m.kind === "error" ? "error" : m.kind === "warn" ? "warn" : undefined });
+      break;
     case "confirm": {
       breakText(v);
       const box = el("div", "ask");
@@ -831,9 +836,10 @@ function handle(m) {
       break;
     }
     case "select": {
-      breakText(v);
+      // A settings popover may open mid-turn: it must not split the streaming reply.
       const anchor = m.via && v === active ? document.querySelector('#status [data-via="' + m.via + '"]') : null;
       if (anchor) { v.asks.set(m.id, openPicker(v, m, anchor)); break; }
+      breakText(v);
       const box = selectBox(v, m);
       v.asks.set(m.id, box);
       add(v, box);
@@ -1433,6 +1439,16 @@ const SB_ICONS = {
   chev: '<path d="m6 9 6 6 6-6"/>',
   branch: '<line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
   sidebar: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/>',
+  // the Add project folder browser
+  folder: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+  foldercode: '<path d="M10 10.5 8 13l2 2.5"/><path d="m14 10.5 2 2.5-2 2.5"/><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+  up: '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
+  x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  home: '<path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  monitor: '<rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/>',
+  doc: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M16 13H8"/><path d="M16 17H8"/><path d="M10 9H8"/>',
+  download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>',
+  drive: '<path d="M22 12H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><path d="M6 16h.01"/><path d="M10 16h.01"/>',
 };
 function svgIcon(name) {
   return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (SB_ICONS[name] || "") + "</svg>";
@@ -1851,103 +1867,462 @@ function sidebarKey(e) {
 document.addEventListener("keyup", (e) => { if (e.key === "Alt" || !altShortcut(e)) sideEl.classList.remove("alt-held"); });
 window.addEventListener("blur", () => sideEl.classList.remove("alt-held"));
 
-// ---- add project: a typed path with a live folder listing --------------------
-// Empty: recent projects and suggested folders next to them. Typing a path
-// lists matching folders; Tab completes the highlighted one, ".." goes up,
-// Enter adds it and starts a session.
-let addProj = null, suggestCache = null;
+// ---- add project: a folder browser ------------------------------------------
+// One modal, like a desktop file dialog: Places on the left (home, the usual
+// folders, drives, suggested projects), the current folder's subfolders on
+// the right, a breadcrumb that turns into a typed path (ctrl+L), and New
+// folder. Click selects, double-click or Enter opens, Backspace or Alt+↑ goes
+// up. Add takes the selected folder (or the one on screen when nothing is
+// selected) and starts a session there.
+let folderDlg = null;
+const PLACE_ICONS = { home: "home", desktop: "monitor", documents: "doc", downloads: "download", dev: "foldercode" };
+// "C:\code\app" -> "C:\code", "/home/me" -> "/home", a root -> null.
+function parentOf(p) {
+  const t = String(p || "").replace(/[\\/]+$/, "");
+  if (!t || /^[A-Za-z]:$/.test(t)) return null;
+  const i = Math.max(t.lastIndexOf("/"), t.lastIndexOf("\\"));
+  if (i < 0) return null;
+  if (i === 0) return t[0];
+  const head = t.slice(0, i);
+  return /^[A-Za-z]:$/.test(head) ? head + t[i] : head;
+}
+// The breadcrumb: the root first (a drive, "/", a UNC share), then each folder.
+function pathParts(p, sep) {
+  const s = String(p || "");
+  let root = "", rest = s, m;
+  if ((m = /^([A-Za-z]:)(?:[\\/]+|$)/.exec(s))) { root = m[1] + "\\"; rest = s.slice(m[0].length); }
+  else if ((m = /^([\\/]{2}[^\\/]+[\\/][^\\/]+)(?:[\\/]+|$)/.exec(s))) { root = m[1] + "\\"; rest = s.slice(m[0].length); }
+  else if (/^[\\/]/.test(s)) { root = s[0]; rest = s.replace(/^[\\/]+/, ""); }
+  const out = [];
+  if (root) out.push({ name: root.length > 1 ? root.replace(/[\\/]+$/, "") : root, path: root });
+  let acc = root;
+  for (const seg of rest.split(/[\\/]+/)) {
+    if (!seg) continue;
+    acc = !acc ? seg : /[\\/]$/.test(acc) ? acc + seg : acc + sep + seg;
+    out.push({ name: seg, path: acc });
+  }
+  return out;
+}
 function openAddProject(start) {
-  if (addProj) { addProj.field.focus(); return; }
+  if (folderDlg) { folderDlg.focus(); return; }
   closeMenu(); closePicker(null);
   if (palette) palette.ch.close();
-  const back = el("div", "palette-backdrop sb-addback");
-  const root = el("div", "chooser palette sb-addproj"); root.setAttribute("role", "dialog"); root.setAttribute("aria-label", "Add project");
-  root.appendChild(el("div", "chooser-title", "Add project"));
-  const field = el("input", "chooser-filter"); field.placeholder = "Type a folder path, e.g. ~/code/app"; field.spellcheck = false; field.autocomplete = "off"; field.setAttribute("aria-label", "Folder path");
-  const list = el("div", "chooser-list"); list.setAttribute("role", "listbox");
-  root.appendChild(field); root.appendChild(list);
-  root.appendChild(el("div", "chooser-foot", "↑↓ move · tab complete · enter add · esc close"));
-  back.appendChild(root);
-  document.body.appendChild(back);
-  let rows = [], sel = 0, seq = 0, listing = null;
+  const opener = document.activeElement;
   const sep = hub.sep || "/";
-  const draw = () => {
-    list.innerHTML = "";
-    sel = Math.max(0, Math.min(sel, rows.length - 1));
-    let last = null;
-    rows.forEach((r, i) => {
-      if (r.group && r.group !== last) list.appendChild(el("div", "chooser-group", r.group));
-      last = r.group;
-      const row = el("div", "chooser-row" + (i === sel ? " sel" : "")); row.setAttribute("role", "option"); row.setAttribute("aria-selected", i === sel ? "true" : "false");
-      row.appendChild(el("span", "chooser-label", r.label));
-      if (r.hint) row.appendChild(el("span", "chooser-hint", r.hint));
-      row.onmousemove = () => { if (sel !== i) { sel = i; draw(); } };
-      row.onmousedown = (e) => e.preventDefault();
-      row.onclick = () => runRow(r);
-      list.appendChild(row);
+  const touch = window.matchMedia("(pointer: coarse)");
+
+  const back = el("div", "fb-back");
+  const dlg = el("div", "fb");
+  dlg.setAttribute("role", "dialog"); dlg.setAttribute("aria-modal", "true"); dlg.setAttribute("aria-labelledby", "fb-title");
+  const head = el("div", "fb-head");
+  const title = el("h2", "fb-title", "Add project"); title.id = "fb-title";
+  const xBtn = iconBtn("x", "Close"); xBtn.title = "Close (esc)";
+  head.append(title, xBtn);
+  const bar = el("div", "fb-bar");
+  const upBtn = iconBtn("up", "Up one folder"); upBtn.title = "Up one folder (backspace)";
+  const crumbs = el("div", "fb-crumbs");
+  const nav = el("nav", "fb-crumbnav"); nav.setAttribute("aria-label", "Current folder");
+  const pathIn = el("input", "fb-pathin"); pathIn.type = "text"; pathIn.spellcheck = false; pathIn.autocomplete = "off"; pathIn.hidden = true;
+  pathIn.placeholder = "Type or paste a folder path"; pathIn.setAttribute("aria-label", "Folder path");
+  crumbs.append(nav, pathIn);
+  const editBtn = iconBtn("draft", "Go to path"); editBtn.title = "Go to path (ctrl+l)";
+  const newBtn = el("button", "ghost fb-new"); newBtn.type = "button"; newBtn.title = "Create a folder here";
+  newBtn.innerHTML = svgIcon("folderplus"); newBtn.appendChild(el("span", "fb-newlabel", "New folder"));
+  bar.append(upBtn, crumbs, editBtn, newBtn);
+  const body = el("div", "fb-body");
+  const rail = el("nav", "fb-places"); rail.setAttribute("aria-label", "Places");
+  const main = el("div", "fb-main");
+  const list = el("div", "fb-list"); list.setAttribute("role", "listbox"); list.tabIndex = 0;
+  const stateEl = el("div", "fb-state"); stateEl.setAttribute("role", "status"); stateEl.hidden = true;
+  const note = el("div", "fb-note", "Not every folder here is listed. Press ctrl+L to type a path."); note.hidden = true;
+  main.append(list, stateEl, note);
+  body.append(rail, main);
+  const foot = el("div", "fb-foot");
+  const target = el("span", "fb-target"); target.id = "fb-target";
+  const cancelBtn = el("button", "ghost", "Cancel"); cancelBtn.type = "button";
+  const addBtn = el("button", "primary", "Add project"); addBtn.type = "button"; addBtn.title = "Add project (ctrl+enter)";
+  addBtn.setAttribute("aria-describedby", "fb-target");
+  foot.append(target, cancelBtn, addBtn);
+  dlg.append(head, bar, body, foot);
+  back.appendChild(dlg);
+  document.body.appendChild(back);
+  // Modal: the page behind takes no clicks or focus while it is open.
+  const behind = [sideEl, $("main"), panelEl];
+  for (const n of behind) n.inert = true;
+
+  let cur = null, sel = -1, seq = 0, loading = false, loadTimer = null, busy = false;
+  let editing = false, newEdit = null, suggest = [], rows = [], placeEls = [];
+  let typed = "", typedTimer = null;
+
+  // ---- Places: home and the usual folders, drives, suggested projects
+  const markPlaces = () => {
+    const here = cur && !cur.error ? wkey(cur.path) || "/" : null;
+    for (const x of placeEls) {
+      const on = !x.pick && (wkey(x.p) || "/") === here;
+      x.b.classList.toggle("cur", on);
+      if (on) x.b.setAttribute("aria-current", "location"); else x.b.removeAttribute("aria-current");
+    }
+  };
+  const drawPlaces = () => {
+    rail.innerHTML = ""; placeEls = [];
+    if (!cur) return;
+    const group = (label) => rail.appendChild(el("div", "fb-group", label));
+    const place = (label, p, icon, pick, tip) => {
+      const b = el("button", "fb-place"); b.type = "button"; b.title = tip || shortPath(p);
+      b.appendChild(glyph(icon));
+      b.appendChild(el("span", "fb-placename", label));
+      // A suggested project opens its parent with it selected, ready to add.
+      b.onclick = () => (pick ? go(parentOf(p) || p, { select: p }) : go(p));
+      rail.appendChild(b); placeEls.push({ b, p, pick });
+    };
+    group("Places");
+    for (const pl of cur.places || [{ name: "Home", path: cur.home || hub.home, kind: "home" }]) place(pl.name, pl.path, PLACE_ICONS[pl.kind] || "folder");
+    const roots = cur.roots || [];
+    if (roots.length) {
+      group(sep === "\\" ? "Drives" : "Computer");
+      for (const r of roots) place(r.replace(/[\\/]+$/, "") || r, r, "drive");
+    }
+    if (suggest.length) {
+      group("Suggested");
+      for (const s of suggest.slice(0, 6)) place(s.name, s.path, "foldercode", true, s.display || s.path);
+    }
+    markPlaces();
+  };
+
+  // ---- the breadcrumb (click its empty space, or ctrl+L, to type a path)
+  // A path too long for the bar keeps its root and as many trailing folders
+  // as fit; the middle folds into one "…" button that opens the path field.
+  // No segment is ever clipped: only the current folder's own name, when it
+  // cannot fit alone, ends in an ellipsis.
+  let crumbEls = null;
+  const crumbSep = () => { const s = el("span", "fb-sep", "›"); s.setAttribute("aria-hidden", "true"); return s; };
+  const drawCrumbs = () => {
+    nav.innerHTML = "";
+    const parts = pathParts(cur.path, sep);
+    const segs = [], seps = [];
+    const ell = el("button", "fb-seg fb-ell", "…"); ell.type = "button";
+    ell.title = "Show full path"; ell.setAttribute("aria-label", "Show full path");
+    ell.onclick = () => startEdit();
+    const ellSep = crumbSep();
+    parts.forEach((pt, i) => {
+      if (i) { seps[i] = crumbSep(); nav.appendChild(seps[i]); }
+      const last = i === parts.length - 1;
+      const b = el("button", "fb-seg" + (last ? " cur" : ""), pt.name); b.type = "button"; b.title = pt.path;
+      if (last) b.setAttribute("aria-current", "location");
+      b.onclick = () => go(pt.path);
+      nav.appendChild(b); segs.push(b);
+      if (i === 0) { nav.appendChild(ellSep); nav.appendChild(ell); }
     });
-    if (!rows.length) list.appendChild(el("div", "chooser-empty", listing && listing.error ? listing.error : "No folders here"));
-    const s = list.querySelector(".chooser-row.sel"); if (s) s.scrollIntoView({ block: "nearest" });
+    crumbEls = { segs, seps, ell, ellSep };
+    fitCrumbs();
+    upBtn.disabled = !cur.parent;
   };
-  const idle = () => {
-    rows = [];
-    const known = hub.workspaces.slice().sort((a, b) => (b.lastOpened || b.last || 0) - (a.lastOpened || a.last || 0)).slice(0, 8);
-    for (const w of known) rows.push({ group: "Recent", label: w.name, hint: w.display, run: () => newSession(w.path) });
-    for (const d of (suggestCache || []).slice(0, 8)) rows.push({ group: "Suggested", label: d.name, hint: d.display, add: d.path });
-    rows.push({ group: "More", label: "Browse folders…", hint: "pick a folder in a dialog", run: () => openDialog() });
-    draw();
+  const fitCrumbs = () => {
+    const c = crumbEls;
+    if (!c || nav.hidden || !nav.isConnected) return;
+    const { segs, seps, ell, ellSep } = c;
+    const n = segs.length;
+    // Natural widths, everything shown and nothing shrunk.
+    for (const x of nav.children) x.hidden = false;
+    nav.classList.add("measuring");
+    const w = (x) => x.getBoundingClientRect().width;
+    const gap = parseFloat(getComputedStyle(nav).columnGap) || 0;
+    const segW = segs.map(w), sepW = w(ellSep), ellW = w(ell);
+    const room = nav.clientWidth - 1;
+    nav.classList.remove("measuring");
+    const sum = (from) => segW.slice(from).reduce((a, b) => a + b, 0);
+    // keep: how many trailing folders show after the root (all of them: no "…").
+    let keep = n - 1;
+    if (n > 2 && sum(0) + (n - 1) * sepW + (2 * n - 2) * gap > room) {
+      keep = 1;
+      for (let k = n - 2; k > 1; k--) {
+        if (segW[0] + ellW + (k + 1) * sepW + sum(n - k) + (2 * k + 2) * gap <= room) { keep = k; break; }
+      }
+    }
+    const folded = keep < n - 1;
+    ell.hidden = ellSep.hidden = !folded;
+    for (let i = 1; i < n; i++) {
+      const show = i >= n - keep;
+      segs[i].hidden = !show;
+      seps[i].hidden = !show;
+    }
   };
-  const refresh = () => {
-    const q = field.value;
-    if (!q.trim()) { seq++; listing = null; idle(); return Promise.resolve(); }
+
+  // ---- the folder list
+  const showState = (text, err) => {
+    stateEl.textContent = text || "";
+    stateEl.className = "fb-state" + (err ? " err" : "");
+    stateEl.hidden = !text;
+  };
+  const targetPath = () => {
+    if (!cur || cur.error) return "";
+    const d = sel >= 0 && cur.dirs[sel];
+    return d ? d.path : cur.path;
+  };
+  const drawTarget = () => {
+    const p = targetPath();
+    addBtn.disabled = !p || loading || busy;
+    newBtn.disabled = !cur || !!cur.error;
+    target.title = p;
+    // Mono 12px is about 7.3px a character: keep both ends of a long path.
+    target.textContent = p ? midTrim(shortPath(p), Math.max(16, Math.floor((target.clientWidth || 360) / 7.3))) : "";
+  };
+  const mark = () => {
+    rows.forEach((r, i) => { r.classList.toggle("sel", i === sel); r.setAttribute("aria-selected", i === sel ? "true" : "false"); });
+    if (rows[sel]) { list.setAttribute("aria-activedescendant", rows[sel].id); rows[sel].scrollIntoView({ block: "nearest" }); }
+    else list.removeAttribute("aria-activedescendant");
+  };
+  const pick = (i) => { sel = i; mark(); drawTarget(); };
+  const drawList = (reveal) => {
+    list.innerHTML = ""; rows = [];
+    list.setAttribute("aria-label", "Folders in " + (cur.display || cur.path || "this folder"));
+    const dirs = cur.error ? [] : cur.dirs;
+    dirs.forEach((d, i) => {
+      const r = el("div", "fb-row"); r.id = "fb-o" + i; r.setAttribute("role", "option"); r.setAttribute("aria-selected", "false");
+      r.appendChild(glyph(d.project ? "foldercode" : "folder"));
+      r.appendChild(el("span", "fb-name", d.name));
+      if (d.project) r.appendChild(el("span", "fb-meta", "project"));
+      // A tap opens the folder on touch; a mouse click selects and a double-click opens.
+      r.onclick = () => { if (touch.matches) go(d.path); else pick(i); };
+      r.ondblclick = () => { if (!touch.matches) go(d.path); };
+      list.appendChild(r); rows.push(r);
+    });
+    showState(cur.error || (dirs.length ? "" : "No subfolders"), !!cur.error);
+    note.hidden = !cur.truncated;
+    mark();
+    if (reveal) { const j = dirs.findIndex((d) => wkey(d.path) === wkey(reveal)); if (rows[j]) rows[j].scrollIntoView({ block: "nearest" }); }
+    drawTarget();
+  };
+
+  // ---- moving around
+  const go = (p, opts) => {
+    opts = opts || {};
     const mine = ++seq;
-    return fetch("/fs?k=" + k + "&complete=1&path=" + encodeURIComponent(q)).then((r) => r.json()).catch(() => ({ error: "cannot list folders" })).then((d) => {
-      if (mine !== seq || !addProj) return;
-      listing = d; rows = [];
-      if (!d.error && !d.prefix) rows.push({ group: "", label: "Add " + (String(d.path).split(/[\\/]/).filter(Boolean).pop() || d.path), hint: (d.display || d.path) + (d.project ? " · project" : ""), add: d.path });
-      if (!d.error && d.parent && !d.prefix) rows.push({ group: "", label: "..", hint: "up one folder", folder: d.parent });
-      for (const dir of (d.dirs || []).slice(0, 200)) rows.push({ group: "", label: dir.name + sep, hint: dir.project ? "project" : "", folder: dir.path, add: dir.path });
-      sel = 0; draw();
-    });
+    if (newEdit && !newEdit.pending) cancelNew(false);
+    loading = true; drawTarget();
+    list.setAttribute("aria-busy", "true");
+    clearTimeout(loadTimer);
+    loadTimer = setTimeout(() => { if (mine === seq && loading) { list.innerHTML = ""; rows = []; showState("Loading…"); } }, 150);
+    return fetch("/fs?k=" + k + "&path=" + encodeURIComponent(p || "")).then((r) => r.json())
+      .catch(() => ({ path: p || "", error: "Could not list this folder: smolcoder is not answering" }))
+      .then((d) => {
+        if (mine !== seq || folderDlg !== api) return;
+        // A remembered start folder that is gone: start at home instead.
+        if (d.error && opts.fallback) return go("");
+        clearTimeout(loadTimer); loading = false; list.removeAttribute("aria-busy");
+        cur = Object.assign({}, d, { dirs: d.dirs || [] });
+        sel = opts.select && !d.error ? cur.dirs.findIndex((x) => wkey(x.path) === wkey(opts.select)) : -1;
+        if (!d.error) ls.set("smol.addproj.dir", d.path);
+        if (!placeEls.length) drawPlaces(); else markPlaces();
+        drawCrumbs(); drawList(opts.reveal);
+        // Focus never drops out of the dialog (a clicked crumb is redrawn).
+        if (!dlg.contains(document.activeElement)) list.focus({ preventScroll: true });
+      });
   };
-  const complete = (r) => { if (!r || !r.folder) return; field.value = r.folder.replace(/[\\/]+$/, "") + sep; refresh(); };
-  const close = () => { if (!addProj) return; addProj = null; back.remove(); if (active) input.focus({ preventScroll: true }); };
-  const addFolder = (p) => {
+  const goUp = () => { if (cur && cur.parent && !loading) go(cur.parent, { reveal: cur.path }); };
+
+  // ---- typing a path
+  const startEdit = () => {
+    if (newEdit && !newEdit.pending) cancelNew(false);
+    editing = true;
+    pathIn.value = cur ? cur.path : "";
+    nav.hidden = true; pathIn.hidden = false; editBtn.classList.add("on");
+    pathIn.focus(); pathIn.select();
+  };
+  const endEdit = (refocus) => {
+    if (!editing) return;
+    editing = false;
+    if (refocus) list.focus({ preventScroll: true });
+    pathIn.hidden = true; nav.hidden = false; editBtn.classList.remove("on");
+    fitCrumbs();
+  };
+  pathIn.onkeydown = (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === "Enter" && !e.ctrlKey && !e.metaKey) {
+      e.preventDefault(); e.stopPropagation();
+      let v = pathIn.value.trim();
+      if (/^[A-Za-z]:$/.test(v)) v += "\\";
+      // A relative path is taken from the folder on screen.
+      else if (v && cur && !/^([A-Za-z]:|[\\/]|~)/.test(v)) v = cur.path.replace(/[\\/]+$/, "") + sep + v;
+      endEdit(true);
+      go(v);
+    } else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); endEdit(true); }
+  };
+  pathIn.onblur = () => { if (editing && document.hasFocus()) endEdit(false); };
+  editBtn.onmousedown = (e) => { e.stopPropagation(); if (editing) e.preventDefault(); };
+  editBtn.onclick = () => (editing ? endEdit(true) : startEdit());
+  crumbs.onclick = (e) => { if (e.target === crumbs || e.target === nav) startEdit(); };
+
+  // ---- New folder: an editable row at the top of the list
+  const cancelNew = (refocus) => {
+    const ne = newEdit;
+    if (!ne) return;
+    newEdit = null;
+    if (refocus) list.focus({ preventScroll: true });
+    ne.box.remove();
+  };
+  const commitNew = () => {
+    const ne = newEdit;
+    if (!ne) return Promise.resolve(false);
+    if (ne.pending) return ne.pending;
+    const name = ne.input.value.trim();
+    if (!name) { cancelNew(true); return Promise.resolve(false); }
+    const parent = cur.path;
+    ne.input.readOnly = true;
+    ne.pending = post("/fs/mkdir", { parent, name }).then((r) => {
+      ne.pending = null; ne.input.readOnly = false;
+      if (newEdit !== ne || folderDlg !== api) return false;
+      if (!r || r.error || !r.path) {
+        // Keep editing, with the reason under the name.
+        ne.err.textContent = (r && r.error) || "Could not create the folder";
+        ne.err.hidden = false; ne.input.setAttribute("aria-invalid", "true");
+        if (!dlg.contains(document.activeElement)) ne.input.focus();
+        return false;
+      }
+      newEdit = null;
+      list.focus({ preventScroll: true });
+      ne.box.remove();
+      return go(parent, { select: r.path }).then(() => true);
+    });
+    return ne.pending;
+  };
+  const startNew = () => {
+    if (!cur || cur.error) return;
+    if (newEdit) { if (!newEdit.pending) { newEdit.input.focus(); newEdit.input.select(); } return; }
+    if (editing) endEdit(false);
+    // The new folder is made in the folder on screen: nothing else stays highlighted.
+    if (sel >= 0) pick(-1);
+    const taken = new Set(cur.dirs.map((d) => d.name.toLowerCase()));
+    let name = "New folder";
+    for (let n = 2; taken.has(name.toLowerCase()); n++) name = "New folder (" + n + ")";
+    const box = el("div", "fb-newrow");
+    const line = el("div", "fb-row fb-editrow");
+    line.appendChild(glyph("folder"));
+    const inp = el("input", "fb-newin"); inp.type = "text"; inp.value = name; inp.spellcheck = false; inp.autocomplete = "off";
+    inp.setAttribute("aria-label", "Name of the new folder"); inp.setAttribute("aria-describedby", "fb-newerr");
+    line.appendChild(inp);
+    const err = el("div", "fb-newerr"); err.id = "fb-newerr"; err.setAttribute("role", "alert"); err.hidden = true;
+    box.append(line, err);
+    main.insertBefore(box, list);
+    const ne = { box, input: inp, err, initial: name, pending: null };
+    newEdit = ne;
+    inp.onkeydown = (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === "Enter" && !e.ctrlKey && !e.metaKey) { e.preventDefault(); e.stopPropagation(); commitNew(); }
+      else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); if (!ne.pending) cancelNew(true); }
+    };
+    inp.oninput = () => { err.hidden = true; inp.removeAttribute("aria-invalid"); };
+    // Clicking away keeps a name that was typed, and drops an untouched one.
+    inp.onblur = (e) => {
+      if (newEdit !== ne || ne.pending || !document.hasFocus()) return;
+      const v = inp.value.trim();
+      if (e.relatedTarget === cancelBtn || e.relatedTarget === xBtn || !v || v === ne.initial) cancelNew(false);
+      else commitNew();
+    };
+    inp.focus(); inp.select();
+  };
+  newBtn.onclick = startNew;
+
+  // ---- keys
+  const typeAhead = (ch) => {
+    const dirs = cur && !cur.error ? cur.dirs : [];
+    clearTimeout(typedTimer); typedTimer = setTimeout(() => { typed = ""; }, 700);
+    const c = ch.toLowerCase();
+    typed = typed === c ? c : typed + c; // the same letter again steps to the next match
+    const from = typed.length === 1 ? sel + 1 : Math.max(0, sel);
+    for (let i = 0; i < dirs.length; i++) {
+      const j = (from + i) % dirs.length;
+      if (dirs[j].name.toLowerCase().startsWith(typed)) { pick(j); return; }
+    }
+  };
+  list.onkeydown = (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    const key = e.key, n = rows.length;
+    if ((e.altKey && key === "ArrowUp") || (key === "Backspace" && !e.altKey && !e.ctrlKey && !e.metaKey)) { e.preventDefault(); goUp(); return; }
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
+    const page = Math.max(1, Math.floor(list.clientHeight / 33) - 1);
+    let to = null;
+    if (key === "ArrowDown") to = sel < 0 ? 0 : sel + 1;
+    else if (key === "ArrowUp") to = sel < 0 ? 0 : sel - 1;
+    else if (key === "Home") to = 0;
+    else if (key === "End") to = n - 1;
+    else if (key === "PageDown") to = Math.max(0, sel) + page;
+    else if (key === "PageUp") to = Math.max(0, sel) - page;
+    else if (key === "Enter") { e.preventDefault(); if (sel >= 0 && cur.dirs[sel]) go(cur.dirs[sel].path); return; }
+    else if (key.length === 1 && key !== " ") { e.preventDefault(); typeAhead(key); return; }
+    else return;
+    e.preventDefault();
+    if (n) pick(Math.max(0, Math.min(n - 1, to)));
+  };
+  // A click on the list's empty space drops the selection: Add then takes the folder on screen.
+  list.onclick = (e) => { if (e.target === list && sel >= 0) pick(-1); };
+  const trapTab = (e) => {
+    const f = [...dlg.querySelectorAll("button, input, [tabindex]")].filter((n) => !n.disabled && n.tabIndex >= 0 && n.getClientRects().length);
+    if (!f.length) return;
+    const first = f[0], last = f[f.length - 1];
+    if (e.shiftKey && (document.activeElement === first || !dlg.contains(document.activeElement))) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  };
+  dlg.addEventListener("keydown", (e) => {
+    // The page's own shortcuts (Alt+N, Ctrl+K, …) wait while the dialog is open.
+    e.stopPropagation();
+    if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+    if (e.key === "Escape") { e.preventDefault(); if (editing) endEdit(true); else if (newEdit) cancelNew(true); else close(); }
+    else if (e.key === "Tab") trapTab(e);
+    else if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "l") { e.preventDefault(); startEdit(); }
+    else if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); add(); }
+    else if (e.altKey && !e.ctrlKey && e.key === "ArrowUp" && !editable(e.target)) { e.preventDefault(); goUp(); }
+  });
+
+  // ---- adding, closing
+  const add = () => {
+    if (busy || folderDlg !== api) return;
+    // A folder still being named is made first, then added.
+    if (newEdit) { commitNew().then((ok) => { if (ok) add(); }); return; }
+    const p = targetPath();
+    if (!p || loading) return;
+    busy = true; drawTarget();
     post("/workspaces/add", { path: p, start: true }).then((r) => {
-      if (r.error) { toastError(r.error); return; }
+      busy = false;
+      if (folderDlg !== api) return;
+      if (r.error) { toastError(r.error); drawTarget(); return; }
       close();
       if (r.id) { pendingSelect = r.id; show(r.id); }
     });
   };
-  function runRow(r) {
-    if (!r) return;
-    if (r.run) { close(); r.run(); }
-    else if (r.add && !(r.label === ".." )) addFolder(r.add);
-    else if (r.folder) complete(r);
-  }
-  // Typing asks the hub at most every 120ms. Tab or Enter while a listing is
-  // still due waits for it, so they act on what was typed, not the old list.
-  let typeTimer = null, due = null;
-  const flush = () => { if (!typeTimer) return due || Promise.resolve(); clearTimeout(typeTimer); typeTimer = null; return (due = refresh()); };
-  field.oninput = () => {
-    clearTimeout(typeTimer); typeTimer = null;
-    if (!field.value.trim()) { due = refresh(); return; }
-    typeTimer = setTimeout(() => { typeTimer = null; due = refresh(); }, 120);
+  const onResize = () => { drawTarget(); fitCrumbs(); };
+  const close = () => {
+    if (folderDlg !== api) return;
+    folderDlg = null; seq++;
+    clearTimeout(loadTimer); clearTimeout(typedTimer);
+    window.removeEventListener("resize", onResize);
+    for (const n of behind) n.inert = false;
+    back.remove();
+    if (opener && opener !== document.body && opener.isConnected && opener.focus) opener.focus({ preventScroll: true });
+    else if (active) input.focus({ preventScroll: true });
   };
-  const tab = () => { const r = rows[sel]; if (r && r.folder) complete(r); else if (r && r.add && !field.value.trim()) { field.value = r.add.replace(/[\\/]+$/, "") + sep; refresh(); } };
-  field.onkeydown = (e) => {
-    if (e.isComposing || e.keyCode === 229) return;
-    if (e.key === "ArrowDown") { e.preventDefault(); sel = (sel + 1) % Math.max(1, rows.length); draw(); }
-    else if (e.key === "ArrowUp") { e.preventDefault(); sel = (sel - 1 + rows.length) % Math.max(1, rows.length); draw(); }
-    else if (e.key === "Tab") { e.preventDefault(); if (typeTimer) flush().then(tab); else tab(); }
-    else if (e.key === "Enter") { e.preventDefault(); if (typeTimer) flush().then(() => runRow(rows[sel])); else runRow(rows[sel]); }
-    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); }
-  };
+  const api = { close, focus: () => list.focus({ preventScroll: true }) };
+  folderDlg = api;
+  window.addEventListener("resize", onResize);
+  upBtn.onclick = goUp;
+  xBtn.onclick = close;
+  cancelBtn.onclick = close;
+  addBtn.onclick = add;
   back.onpointerdown = (e) => { if (e.target === back) close(); };
-  addProj = { field, close };
-  if (start) { field.value = start; refresh(); } else idle();
-  field.focus();
-  if (!suggestCache) fetch("/workspaces/suggest?k=" + k).then((r) => r.json()).catch(() => ({})).then((r) => { suggestCache = (r && r.dirs) || []; if (addProj && !field.value.trim()) idle(); });
+
+  // Start where the last one left off, else next to the current project, else home.
+  const info = active && sessInfo.get(active.sid);
+  const from = start || ls.get("smol.addproj.dir") || (info && parentOf(info.workspace)) || "";
+  drawTarget();
+  list.focus();
+  go(from, { fallback: !!from });
+  // The UI font may arrive after the first measure: fit the breadcrumb again.
+  if (document.fonts && document.fonts.status !== "loaded") document.fonts.ready.then(() => { if (folderDlg === api) fitCrumbs(); });
+  fetch("/workspaces/suggest?k=" + k).then((r) => r.json()).catch(() => ({})).then((r) => {
+    if (folderDlg !== api) return;
+    suggest = (r && r.dirs) || [];
+    if (suggest.length && cur) drawPlaces();
+  });
 }
 sbAddBtn.onclick = () => openAddProject();
 function renderCrumb() {
@@ -2009,54 +2384,6 @@ function renderWelcome() {
   }
 }
 setInterval(() => { renderSidebar(); }, 30000);
-
-// ---- folder picker --------------------------------------------------------
-let fsState = { path: "", parent: null };
-function openDialog(start) {
-  $("modal").hidden = false;
-  browse(start || (active && active.state.workspace) || "");
-  setTimeout(() => $("fspath").focus(), 0);
-}
-function closeDialog() { $("modal").hidden = true; }
-function browse(p) {
-  fetch("/fs?k=" + k + "&path=" + encodeURIComponent(p || "")).then((r) => r.json()).then(renderFs).catch(() => {});
-}
-function renderFs(d) {
-  const list = $("fslist");
-  list.innerHTML = "";
-  const roots = $("fsroots");
-  roots.innerHTML = "";
-  const chip = (label, p) => { const c = el("span", "chip", label); c.onclick = () => browse(p); roots.appendChild(c); };
-  chip("~ home", d.home);
-  for (const r of d.roots || []) chip(r, r);
-  if (d.error) { $("fspath").value = d.path || ""; list.appendChild(el("div", "sidehint", d.error)); $("fsopen").disabled = true; return; }
-  $("fsopen").disabled = false;
-  fsState = d;
-  $("fspath").value = d.path;
-  $("fsopen").textContent = "Open " + (d.path.split(/[\\/]/).filter(Boolean).pop() || d.path) + (d.project ? " ✦" : "");
-  if (d.parent) { const up = el("div", "fsitem up", "↑ .."); up.onclick = () => browse(d.parent); list.appendChild(up); }
-  for (const dir of d.dirs) {
-    const it = el("div", "fsitem");
-    it.appendChild(el("span", "", dir.name + "/"));
-    if (dir.project) it.appendChild(el("span", "proj", "✦ project"));
-    it.onclick = () => browse(dir.path);
-    it.ondblclick = () => openFolder(dir.path);
-    list.appendChild(it);
-  }
-  if (!d.dirs.length) list.appendChild(el("div", "sidehint", "no subfolders"));
-}
-function openFolder(p) {
-  post("/workspaces/add", { path: p, start: $("fsstart").checked }).then((r) => {
-    if (r.error) { toastError(r.error); return; }
-    closeDialog();
-    if (r.id) { pendingSelect = r.id; show(r.id); }
-  });
-}
-$("fsclose").onclick = closeDialog;
-$("modal").onclick = (e) => { if (e.target === $("modal")) closeDialog(); };
-$("fsgo").onclick = () => browse($("fspath").value);
-$("fspath").onkeydown = (e) => { if (e.key === "Enter") browse($("fspath").value); };
-$("fsopen").onclick = () => openFolder(fsState.path);
 
 // ---- right panel: browser + terminal tabs ---------------------------------
 let panelWidth = Math.max(300, Number(ls.get("smol.panel.w")) || 520);
@@ -2461,8 +2788,10 @@ function submit(direct) {
   const files = pending.filter((a) => a.id).map((a) => a.id);
   if (!text && !files.length) return;
   const info = sessInfo.get(v.sid);
-  // Busy (or the queue is paused): the server queues it; show the chip right away.
-  if (v.busyLabel || (info && info.live && info.status !== "idle") || (v.state.queuePaused && (v.state.queued || []).length)) {
+  // Busy (or the queue is paused): the server queues it; show the chip right
+  // away. A settings command is never queued: it applies at once.
+  const setting = !files.length && SETTINGS_CMD.test(text);
+  if (!setting && (v.busyLabel || (info && info.live && info.status !== "idle") || (v.state.queuePaused && (v.state.queued || []).length))) {
     v.localQueue.push({ local: true, text, files: pending.filter((a) => a.id).map((a) => a.name) });
   }
   remember(v, text);
@@ -2803,8 +3132,7 @@ function paletteItems() {
   // The project, as Alt+N does: never a worktree session's own folder.
   const ws = curProject();
   if (ws) items.push({ group: "Actions", label: "New session", hint: shortPath(ws), key: ALT.toLowerCase() + "+n", run: () => newSession(ws) });
-  items.push({ group: "Actions", label: "Add project…", hint: "type a path, or pick a recent folder", keywords: "open folder workspace", run: () => openAddProject() });
-  items.push({ group: "Actions", label: "Open folder…", hint: "browse in a dialog", run: () => openDialog() });
+  items.push({ group: "Actions", label: "Add project…", hint: "browse to a folder, or make one", keywords: "open folder workspace browse directory new", run: () => openAddProject() });
   items.push({ group: "Actions", label: "Search sessions", hint: "titles, then transcripts", keywords: "find", run: () => { setSide(false); sbSearch.focus(); sbSearch.select(); } });
   const here = curProject(), hw = here && hub.workspaces.find((w) => w.path === here);
   if (hw) items.push({ group: "Actions", label: "New session on a branch…", hint: hw.name + " · git worktree", keywords: "worktree", run: () => { const r = sbNewBtn.getBoundingClientRect(); branchPrompt(hw, { x: r.left, y: r.bottom + 4 }); } });
@@ -2858,10 +3186,9 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && updPop) { e.preventDefault(); closeUpdPop(); return; }
   if (e.key === "Escape" && document.activeElement !== input) {
     if (sbMenu) closeMenu();
-    else if (addProj) addProj.close();
+    else if (folderDlg) folderDlg.close();
     else if (palette) palette.ch.cancel();
     else if (picker) closePicker(null);
-    else if (!$("modal").hidden) closeDialog();
     else if (sideOverlayOpen()) { e.preventDefault(); setSide(true); if (active) input.focus({ preventScroll: true }); }
     else if (active && isWorking(active) && !(document.activeElement && document.activeElement.closest && document.activeElement.closest(".tabbody.term"))) post("/cancel", { sid: active.sid });
   } else if (e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === "b") { e.preventDefault(); setSide(!sideEl.classList.contains("collapsed")); }

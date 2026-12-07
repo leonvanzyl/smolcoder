@@ -49,7 +49,7 @@ ${SIDEBAR_STYLES}</style>
     <span class="grow"></span>
     <button class="iconbtn" id="sidecollapse" title="Hide sidebar (ctrl+b)" aria-label="Hide sidebar">${ICON_SIDEBAR}</button>
   </div>
-  <button id="openfolder" class="ghost">+ Open folder…</button>
+  <button id="openfolder" class="ghost">Add project</button>
   <div id="wslist"></div>
   <button id="updpill" class="sb-update" type="button" hidden><span class="sb-updicon">${ICON_UPDATE}</span><span class="sb-updlabel">Update available</span><span class="sb-updver"></span></button>
   <div class="sidefoot"><span class="sidefoot-brand">smolcoder</span><span id="ver"></span><span class="grow"></span><button class="iconbtn" id="keys" title="Keyboard shortcuts" aria-label="Keyboard shortcuts">${ICON_KEYS}</button></div>
@@ -94,19 +94,6 @@ ${SIDEBAR_STYLES}</style>
   <div id="panelgrip" title="drag to resize"></div>
   <div id="paneltabs"></div>
   <div id="panelviews"></div>
-</div>
-<div id="modal" hidden>
-  <div class="dlg">
-    <div class="dlghdr">Open folder<span class="grow"></span><button class="iconbtn" id="fsclose" title="close">×</button></div>
-    <div class="pathrow"><input id="fspath" spellcheck="false" placeholder="type or paste a path"><button class="ghost" id="fsgo">go</button></div>
-    <div id="fsroots"></div>
-    <div id="fslist"></div>
-    <div class="dlgfoot">
-      <button class="primary" id="fsopen">Open this folder</button>
-      <label><input type="checkbox" id="fsstart" checked> start a session</label>
-      <span class="grow"></span>
-    </div>
-  </div>
 </div>
 <div id="toasts" aria-live="polite"></div>
 <script>${CLIENT_JS}</script>
